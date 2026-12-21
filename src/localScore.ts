@@ -1,0 +1,480 @@
+import { applyAccidentals } from './accidentals.ts'
+import { wholeHeads } from './wholeHeads.ts'
+import { timeBar } from './rhythm.ts'
+import { readMeter, readTempo } from './meter.ts'
+import type { Bar, Note } from './model.ts'
+export type Shape = { x: number; y: number; w: number; h: number }
+type Staff = { x: number; end: number; y: number; d: number }
+function runs(a: number, b: number, ok: (i: number) => boolean) {
+  const out: number[] = []
+  for (let i = a; i <= b; i++) {
+    if (!ok(i)) continue
+    let j = i
+    while (i < b && ok(i + 1)) i++
+    out.push((j + i) / 2)
+  }
+  return out
+}
+function staffRows(data: Uint8ClampedArray, w: number, h: number, paths: Shape[], relaxed = false) {
+  const projection = new Uint32Array(h)
+  const starts = new Uint32Array(h),
+    ends = new Uint32Array(h)
+  for (let i = 0; i < h; i++) {
+    let start = 0
+    let gap = 0
+    for (let x = 0; x < w; x++) {
+      const j = (i * w + x) * 4
+      if (data[j + 1] >= 241 || data[j + 3] < 128) {
+        if (!relaxed || ++gap > w * 0.003) start = x + 1
+        continue
+      }
+      gap = 0
+      if (x - start > projection[i]) {
+        projection[i] = x - start
+        starts[i] = start
+        ends[i] = x
+      }
+    }
+  }
+  // A long beam can touch a staff line and shift the center of its ink
+  // band. Only use rows spanning nearly the full local width of that band.
+  const lines: number[] = []
+  const minimum = w * (relaxed ? 0.16 : 0.28)
+  for (let y = 0; y < h; y++) {
+    if (projection[y] <= minimum) continue
+    const start = y
+    let peak = projection[y]
+    while (y + 1 < h && projection[y + 1] > minimum) peak = Math.max(peak, projection[++y])
+    lines.push(...runs(start, y, (j) => projection[j] >= peak * 0.9))
+  }
+  const result: Staff[] = []
+  for (let i = 0; i + 4 < lines.length; i++) {
+    // Reject short, intervening beams without imposing a full-page width
+    // threshold on narrow systems at the end of a piece.
+    const group = [lines[i]]
+    const width = projection[Math.round(lines[i])]
+    let next = i + 1
+    while (next < lines.length && next <= i + 7 && group.length < 5) {
+      const y = lines[next++]
+      if (projection[Math.round(y)] >= width * 0.55) group.push(y)
+    }
+    if (group.length < 5) continue
+    const d = (group[4] - group[0]) / 4
+    if (d < 5 || d > w * 0.033 || group.some((y, j) => Math.abs(y - group[0] - d * j) > d * 0.09 + 0.5))
+      continue
+    const limits = group.map((y) => {
+      const j = Math.round(y)
+      return [starts[j], ends[j]]
+    })
+    const median = (n: number) => limits.map((pair) => pair[n]).sort((a, b) => a - b)[2]
+    const vector = group.map((y) =>
+      paths.find((p) => p.w > w * 0.31 && p.h < d * 0.25 && Math.abs(p.y + p.h / 2 - y) < d * 0.12),
+    )
+    if (vector.every((p) => !!p)) {
+      const [a, , , , b] = vector as Shape[]
+      result.push({ x: a.x, end: a.x + a.w, y: a.y + a.h / 2, d: (b.y + b.h / 2 - a.y - a.h / 2) / 4 })
+    } else result.push({ x: median(0), end: median(1), y: group[0], d })
+    i = next - 1
+  }
+  return result
+}
+function midi(step: number, key: number) {
+  const degree = ((step % 7) + 7) % 7
+  const order = key > 0 ? [3, 0, 4, 1, 5, 2, 6] : [6, 2, 5, 1, 4, 0, 3]
+  return (
+    60 +
+    12 * Math.floor(step / 7) +
+    [0, 2, 4, 5, 7, 9, 11][degree] +
+    (order.indexOf(degree) < Math.abs(key) ? Math.sign(key) : 0)
+  )
+}
+function binary(data: Uint8ClampedArray, w: number, h: number) {
+  const ink = new Uint8Array(w * h)
+  for (let i = 0; i < ink.length; i++) ink[i] = Number(data[i * 4 + 1] < 196 && data[i * 4 + 3] > 128)
+  return ink
+}
+
+// A repeat sign has two isolated dots in the middle spaces on both
+// staves. Check the same horizontal position to reject clefs and chords.
+function repeatDots(
+  edge: number,
+  direction: number,
+  a: Staff,
+  b: Staff,
+  pixel: (x: number, y: number) => number,
+) {
+  for (let distance = Math.round(a.d * 0.45); distance <= a.d * 1.8; distance++) {
+    const x = edge + direction * distance
+    if (
+      [a, b].every(({ y, d }) =>
+        [1.5, 2.5].every((space) => {
+          const at = (dx: number, dy: number) => pixel(x + dx * d, y + (space + dy) * d)
+          return (
+            at(0, 0) &&
+            at(0, 0.08) &&
+            at(0, -0.08) &&
+            !at(-0.36, 0) &&
+            !at(0.36, 0) &&
+            !at(0, -0.34) &&
+            !at(0, 0.34)
+          )
+        }),
+      )
+    )
+      return true
+  }
+  return false
+}
+
+// Decode both new imports and the original positions saved by older versions.
+function setTiming(
+  data: Uint8ClampedArray,
+  ink: Uint8Array,
+  w: number,
+  h: number,
+  a: Staff,
+  b: Staff,
+  bar: Bar,
+  written: ReturnType<typeof pitchReader>,
+) {
+  const meter = readMeter(ink, w, h, a, b, bar.x, bar.x + bar.w)
+  if (meter) {
+    bar.signature = meter.signature
+    bar.beats = meter.beats
+    bar.notes = bar.notes.filter((n) => n.changed || n.added || n.x > meter.end)
+  }
+  const pixel = (x: number, y: number) => ink[Math.round(y) * w + Math.round(x)] || 0
+  const left = repeatDots(bar.x, 1, a, b, pixel)
+  const right = repeatDots(bar.x + bar.w, -1, a, b, pixel)
+  if (left || right) bar.repeat = left && right ? 'BOTH' : left ? 'LEFT' : 'RIGHT'
+  timeBar(bar, a.d, (a.y + 4 * a.d + b.y) / 2, pixel)
+  applyAccidentals(bar, a.d, pixel, written)
+  // Some engraved PDFs use grey heads for tie continuations. Require a
+  // darker preceding head of the same pitch ending at this exact onset.
+  for (const n of bar.notes) {
+    if (n.changed || n.added) continue
+    delete n.tie
+    if (!n.t) continue
+    const shade = (x: number, y: number) => data[(Math.round(y) * w + Math.round(x)) * 4 + 1]
+    const grey = (note: Note) =>
+      [-0.15, 0.15].every((v) => {
+        const value = shade(note.x, note.y + v * a.d)
+        return value > 50 && value < 190
+      })
+    if (grey(n) && bar.notes.some((p) => p.m === n.m && p.t + p.d === n.t && !grey(p))) n.tie = true
+  }
+}
+
+export function retimePage(data: Uint8ClampedArray, w: number, h: number, bars: Bar[], initialBeats: number) {
+  const ink = binary(data, w, h)
+  const staffs = staffRows(data, w, h, [])
+  if (!staffs.length || staffs.length % 2 !== 0 || bars.at(-1)?.row !== staffs.length / 2 - 1)
+    throw Error('谱行无法对齐')
+  let beats = initialBeats
+  const tools = symbols(data, ink, w)
+  const readers = new Map<number, ReturnType<typeof pitchReader>>()
+  const updated = bars.map((old) => {
+    const bar = { ...old, beats, notes: old.notes.map((n) => ({ ...n })).sort((a, b) => a.x - b.x) }
+    const a = staffs[2 * bar.row],
+      b = staffs[2 * bar.row + 1]
+    if (!a || !b || Math.abs(a.y - 2 * a.d - bar.y) > a.d) throw Error('谱行位置已改变')
+    if (!readers.has(bar.row)) readers.set(bar.row, pitchReader(a, b, tools))
+    setTiming(data, ink, w, h, a, b, bar, readers.get(bar.row)!)
+    beats = bar.beats
+    return bar
+  })
+  return { bars: updated, tempo: readTempo(ink, w, h, staffs[0]) }
+}
+export function readPage(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  paths: Shape[] = [],
+  initialBeats = 4,
+) {
+  // Off-page PDF drawing commands must never become scan loop bounds.
+  paths = paths.filter((p) => p.x >= 0 && p.y >= 0 && p.x + p.w <= w && p.y + p.h <= h)
+  const ink = binary(data, w, h)
+  let beats = initialBeats
+  let staffs = staffRows(data, w, h, paths)
+  // Short final systems and fine breaks in rasterized lines can leave an
+  // unmatched staff. Retry the whole page before rejecting a broken pair.
+  if (!staffs.length || staffs.length % 2) {
+    const retry = staffRows(data, w, h, [], true)
+    if (retry.length > staffs.length && retry.length % 2 === 0) staffs = retry
+  }
+  const bars: Bar[] = []
+  const keys: number[] = []
+  if (staffs.length % 2 !== 0) return { bars, keys, staffs, vectorHeads: 0, tempo: undefined }
+  let vectorHeads = 0
+  const tools = symbols(data, ink, w)
+  const { black, stems, signature } = tools
+  const sample = [...Array(16)].map((_, i) => {
+    const t = (i * Math.PI) / 8
+    return [Math.cos(t) * 0.54 + Math.sin(t) * 0.18, Math.sin(t) * 0.45 - Math.cos(t) * 0.21]
+  })
+  for (let r = 0; r + 1 < staffs.length; r += 2) {
+    const a = staffs[r],
+      b = staffs[r + 1],
+      d = a.d
+    if (Math.abs(b.d - d) > d * 0.13 || b.y - a.y > 26 * d || Math.abs(a.x - b.x) > d * 3)
+      return { bars: [], keys, staffs, vectorHeads, tempo: undefined }
+
+    const { count: key, right } = signature(a)
+    keys.push(key)
+    const left = Math.round(a.x + right * d),
+      end = Math.round(a.end)
+    const dividers = paths.filter(
+      (p) =>
+        p.w < d * 0.25 &&
+        p.y <= a.y + d * 0.25 &&
+        p.y + p.h >= b.y + 3.75 * d &&
+        p.y >= a.y - d &&
+        p.x > left &&
+        p.x < end,
+    )
+    const edges = [
+      left,
+      ...dividers.map((p) => p.x + p.w / 2),
+      ...stems(left, end, a.y + 0.3 * d, b.y + 3.7 * d, 0.9),
+      end,
+    ].sort((u, v) => u - v)
+    const cuts = edges.filter((x, i) => i === 0 || x - edges[i - 1] > d * 0.85)
+    if (end - cuts.at(-1)! > d * 0.3) cuts.push(end)
+    const written = pitchReader(a, b, tools)
+    const notes: Note[] = []
+    for (const s of [a, b]) {
+      const lower = s === b
+
+      const mid = (a.y + 4 * d + b.y) / 2
+      for (const { x, y } of wholeHeads(black, s, left, end)) {
+        if (lower ? y < mid : y >= mid) continue
+        notes.push({
+          x,
+          y,
+          m: written({ x, y }, key).pitch,
+          t: 0,
+          d: 4,
+          headW: d * 1.52,
+          headH: d,
+        })
+      }
+      const pending: Note[] = []
+      for (let k = -10; k <= 18; k++) {
+        const y = s.y + (k * s.d) / 2
+        if (lower ? y < mid : y >= mid) continue
+        const candidates: { x: number; score: number; vector: boolean }[] = []
+        const vectors = paths.filter(
+          (p) =>
+            Math.abs(p.y + p.h / 2 - y) < d * 0.18 &&
+            p.w > d * 0.82 &&
+            p.w < d * 1.55 &&
+            p.h > d * 0.73 &&
+            p.h < d * 1.26,
+        )
+        // Inspect path centres first (including stemless notes); scan remaining
+        // positions to recover flattened music fonts and embedded bitmaps.
+        const step = Math.max(1, Math.round(d / 14))
+        for (let pos = -vectors.length; pos * step < end - left; pos++) {
+          const vector = pos < 0 ? vectors[-pos - 1] : undefined
+          const x = vector ? vector.x + vector.w / 2 : left + pos * step
+          if (x < left || x >= end) continue
+          if (!black(x, y - 0.22 * d) && !black(x, y + 0.22 * d)) continue
+          let inside = 0,
+            outside = 0,
+            rim = 0
+          for (const [u, v] of sample) {
+            rim += black(x + d * u * 0.87, y + d * v * 0.87)
+            inside += black(x + d * u * 0.71, y + d * v * 0.71)
+            outside += black(x + d * u * 1.32, y + d * v * 1.32)
+          }
+
+          const hollow =
+            rim >= 12 &&
+            outside <= 6 &&
+            (!black(x - 0.14 * d, y + 0.1 * d) || !black(x + 0.14 * d, y - 0.1 * d))
+          if (!hollow && (inside < 13 || outside > 9)) continue
+          const score = (hollow ? rim : inside) * 2 - outside + (vector ? 10 : 0)
+          if (score < 24) continue
+          candidates.push({ x: vector ? vector.x + vector.w / 2 : x, score, vector: !!vector })
+        }
+        for (const c of candidates.sort((u, v) => v.score - u.score)) {
+          const x = c.x
+          if (notes.some((n) => Math.abs(n.x - x) < 0.8 * d && Math.abs(n.y - y) < 0.74 * d)) continue
+          let displaced = false
+          if (!c.vector) {
+            const up = stems(x + 0.32 * d, x + 0.67 * d, y - 1.74 * d, y - 0.23 * d, 0.88)
+            const down = stems(x - 0.67 * d, x - 0.32 * d, y + 0.23 * d, y + 1.74 * d, 0.88)
+            if (!up.length && !down.length) {
+              // A displaced second touches the opposite edge of the stem.
+              displaced = true
+              if (
+                !stems(x - 0.67 * d, x - 0.32 * d, y - 1.74 * d, y - 0.23 * d, 0.88).length &&
+                !stems(x + 0.32 * d, x + 0.67 * d, y + 0.23 * d, y + 1.74 * d, 0.88).length
+              )
+                continue
+            }
+            // Beams are filled across both sides of the proposed head.
+            if (
+              black(x - 0.82 * d, y - 0.12 * d) &&
+              black(x + 0.82 * d, y - 0.12 * d) &&
+              black(x - 0.82 * d, y + 0.12 * d) &&
+              black(x + 0.82 * d, y + 0.12 * d)
+            )
+              continue
+          }
+          if (c.vector) vectorHeads++
+          const heads = displaced ? pending : notes
+          heads.push({
+            x,
+            y,
+            m: written({ x, y }, key).pitch,
+            t: 0,
+            d: 1,
+            headW: d * 1.08,
+            headH: d * 0.94,
+          })
+        }
+      }
+      // Up-stem seconds are scanned before the normal head below them.
+      for (const n of pending) {
+        if (notes.some((o) => Math.abs(o.x - n.x) < 0.8 * d && Math.abs(o.y - n.y) < 0.74 * d)) continue
+        if (
+          notes.some(
+            (o) =>
+              Math.abs(Math.abs(o.y - n.y) - 0.5 * d) < 0.2 * d &&
+              Math.abs(Math.abs(o.x - n.x) - 1.08 * d) < 0.3 * d,
+          )
+        )
+          notes.push(n)
+      }
+    }
+    for (let i = 1; i < cuts.length; i++) {
+      const x = cuts[i - 1],
+        width = cuts[i] - x
+      if (width < d * 1.25) continue
+      const group = notes.filter((n) => n.x >= x && n.x < cuts[i]).sort((a, b) => a.x - b.x)
+      const bar = { row: r / 2, x, y: a.y - 2 * d, w: width, h: b.y - a.y + 8 * d, beats, notes: group }
+      setTiming(data, ink, w, h, a, b, bar, written)
+      beats = bar.beats
+      if (!bar.notes.length && width < 6 * d && cuts.length > 2) continue
+      bars.push(bar)
+    }
+  }
+  if (!bars.some((bar) => bar.notes.length)) bars.length = 0
+  return {
+    bars,
+    keys,
+    staffs,
+    vectorHeads,
+    tempo: staffs.length ? readTempo(ink, w, h, staffs[0]) : undefined,
+  }
+}
+
+function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
+  const black = (x: number, y: number) => ink[Math.round(y) * w + Math.round(x)] || 0
+  function stems(x: number, end: number, y: number, bottom: number, ratio: number) {
+    const a = Math.round(y),
+      b = Math.round(bottom)
+    return runs(Math.round(x), Math.round(end), (i) => {
+      let n = 0
+      for (let j = a; j <= b; j++) n += ink[j * w + i] || 0
+      return n >= (b - a + 1) * ratio
+    })
+  }
+  function signature(s: Staff) {
+    const { x, y, d } = s
+    const peak = (u: number, v: number, height: number, range: number) =>
+      stems(
+        x + (u - range) * d,
+        x + (u + range) * d,
+        y + (v - height / 2) * d,
+        y + (v + height / 2) * d,
+        0.88,
+      )
+    let count = 0,
+      right = 3.9
+    for (const v of [0, 1.5, -0.5, 1, 2.5, 0.5, 2]) {
+      const pair = peak(4.9 + count, v, 2.55, 0.44)
+      if (pair.length < 2 || pair.at(-1)! - pair[0] < d * 0.2) break
+      right = (pair.at(-1)! - x) / d + 0.55
+      count++
+    }
+    if (!count)
+      for (const v of [2, 0.5, 2.5, 1, 3, 1.5, 3.5]) {
+        const stem = peak(4.5 - count, v - 0.6, 2.35, 0.36)
+        if (!stem.length) break
+        right = (stem[0] - x) / d + 0.94
+        count--
+      }
+    return { count, right }
+  }
+  // Treble extends both above and below the stave. Bass has two
+  // vertically aligned dots in the first two spaces. Blank headers retain
+  // the conventional clef for the hand.
+  function treble(s: Staff, lower: boolean) {
+    const { x, y, d } = s
+    let top = 0,
+      bottom = 0,
+      dots = 0
+    for (let j = 0.8; j < 3.9; j += 0.08) {
+      top += black(x + j * d, y - 0.55 * d)
+      bottom += black(x + j * d, y + 5 * d)
+      if (j > 3) dots += black(x + j * d, y + 0.5 * d) * black(x + j * d, y + 1.5 * d)
+    }
+    if (top >= 2 && bottom >= 2) return true
+    if (dots >= 2) return false
+    return !lower
+  }
+  // Long dashed octave lines in typeset piano music. Require regularly
+  // spaced dashes with a printed prefix, not a solid slur or staff rule.
+  function octave(s: Staff) {
+    const { x, y, d, end } = s
+    let best = 0,
+      start = 0,
+      stop = 0
+    for (let j = Math.max(0, Math.round(y - 8 * d)); j < y - 2 * d; j++) {
+      let n = 0,
+        first = 0,
+        prev = 0
+      for (let i = Math.round(x); i <= end; i++) {
+        if (data[(j * w + i) * 4 + 1] > 242) continue
+        const l = i
+        while (i < end && data[(j * w + i + 1) * 4 + 1] <= 242) i++
+        if (i - l < 0.39 * d || i - l > 0.85 * d) continue
+        const gap = (l - prev) / d
+        if (Math.abs(gap - 0.91) > 0.32 && Math.abs(gap - 1.82) > 0.21 && Math.abs(gap - 2.73) > 0.24) {
+          n = 0
+          first = l
+        }
+        n++
+        prev = l
+        if (n >= 6 && n > best) {
+          let text = 0
+          for (let k = 1; k <= 4 * d; k++) text += black(first - k, j - d * 0.45)
+          if (text < d * 0.13) continue
+          best = n
+          start = first - 3.7 * d
+          stop = i + d * 0.4
+        }
+      }
+    }
+    return { start, stop }
+  }
+  return { black, stems, signature, treble, octave }
+}
+
+function pitchReader(a: Staff, b: Staff, tools: ReturnType<typeof symbols>) {
+  const high = [tools.treble(a, false), tools.treble(b, true)]
+  const oct = tools.octave(a)
+  const mid = (a.y + 4 * a.d + b.y) / 2
+  return (n: Pick<Note, 'x' | 'y'>, key = 0) => {
+    const staff = n.y >= mid ? 1 : 0
+    const s = staff ? b : a
+    const k = Math.round((2 * (n.y - s.y)) / s.d)
+    const step = (high[staff] ? 10 : -2) - k
+    const octave = !staff && n.x >= oct.start && n.x < oct.stop ? 12 : 0
+    const natural = midi(step, 0)
+    return { staff, natural, octave, pitch: (key ? midi(step, key) : natural) + octave }
+  }
+}

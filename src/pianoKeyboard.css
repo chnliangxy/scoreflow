@@ -1,0 +1,125 @@
+.pianoKeyboard {
+  display: grid;
+  grid-template-columns: repeat(52, minmax(0, 1fr));
+  width: 100%;
+  height: clamp(44px, min(7.4vw, 7.4vh), 68px);
+  flex: none;
+  background: #53635f;
+  border: 1px solid #53635f;
+  border-top: 3px solid #273934;
+  overflow: hidden;
+  isolation: isolate;
+  pointer-events: none;
+}
+.pianoKeyboard [data-active] {
+  --key-color: #00816e;
+  --key-mark: white;
+}
+.pianoKeyboard [data-selected] {
+  --key-color: #e48028;
+  --key-mark: #372309;
+}
+.pianoKeyboard .whiteKey {
+  position: relative;
+  background: linear-gradient(#e3e9e6, #fff 18%, #fafbf9);
+  border-radius: 0 0 2px 2px;
+  box-shadow:
+    inset -1px 0 #87928f,
+    inset 0 -2px #d6ddda;
+}
+.pianoKeyboard .blackKey {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  height: 62%;
+  width: 64%;
+  left: 68%;
+  border-radius: 0 0 2px 2px;
+  background: linear-gradient(#151b19, #34403d 84%, #161d1b);
+  box-shadow:
+    inset 0 -3px #101715,
+    0 1px 2px #17292044;
+}
+.pianoKeyboard .octave {
+  position: absolute;
+  bottom: 6%;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #52645f;
+  font-size: clamp(9px, 1.12vw, 12px);
+  line-height: 1.1;
+}
+.pianoKeyboard [data-midi='60'] .octave {
+  color: var(--green);
+  font-weight: 700;
+}
+.pianoKeyboard [data-midi='108'] .octave {
+  left: auto;
+  right: 1px;
+  transform: none;
+}
+.pianoKeyboard [data-active] {
+  background: var(--key-color);
+  box-shadow:
+    inset 0 -3px #0003,
+    inset 0 0 0 1px #0002;
+}
+.pianoKeyboard [data-active] > .octave {
+  color: var(--key-mark);
+}
+.pianoKeyboard [data-active]::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 21%;
+  transform: translateX(-50%);
+  width: clamp(3px, 0.55vw, 7px);
+  aspect-ratio: 1;
+  background: var(--key-mark);
+  border-radius: 50%;
+}
+.pianoKeyboard .blackKey[data-active]::after {
+  bottom: 12%;
+}
+@media (min-width: 730px) {
+  .pianoKeyboard .whiteKey[data-active]:has(.octave)::after {
+    display: none;
+  }
+}
+
+/* A phone has only 6–8 px per white key. Align octave names with the keys
+   in a separate baseline where they can use the full space between Cs. */
+@media (max-width: 729px) {
+  .pianoKeyboard {
+    --label-height: 17px;
+    height: calc(44px + var(--label-height));
+    padding-bottom: var(--label-height);
+    border-bottom: 0;
+    background: #f5f8f7;
+  }
+  .pianoKeyboard .octave {
+    top: 100%;
+    bottom: auto;
+    line-height: var(--label-height);
+    white-space: nowrap;
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .pianoKeyboard [data-midi='108'] .octave {
+    right: 2px;
+  }
+  .pianoKeyboard [data-active] > .octave {
+    color: var(--green);
+    font-weight: 700;
+  }
+  .pianoKeyboard [data-selected] > .octave {
+    color: #ae4e0f;
+  }
+}
+@media (max-width: 729px) and (max-height: 460px) {
+  .pianoKeyboard {
+    --label-height: 15px;
+    height: 50px;
+  }
+}

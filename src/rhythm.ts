@@ -1,0 +1,305 @@
+import type { Bar, Note } from './model.ts'
+
+type Stem = { x: number; tip: number; dir: number; length: number }
+type Pixel = (x: number, y: number) => number
+
+// All distances are in staff spaces. Search the outer edge of the head for
+// the continuous vertical stroke. Do not stop at intervening staff lines.
+function stemOf(n: Note, d: number, pixel: Pixel): Stem | undefined {
+  let best: Stem | undefined
+  for (const dir of [1, -1]) {
+    const start = Math.round(n.y + dir * d * 0.27)
+    for (let i = Math.round(d * 0.34); i <= Math.ceil(d * 0.68); i++) {
+      const x = Math.round(n.x) - dir * i
+      let length = 0
+      while (length < d * 14 && pixel(x, start + dir * length)) length++
+      if (length < d * 1.24) continue
+      if (!best || best.length < length) best = { x, dir, tip: start + dir * (length - 1), length }
+    }
+  }
+  return best
+}
+
+// Count the thick strokes crossing the end of a stem on each side. Short
+// secondary beams (mixed eighths and sixteenths) can occupy just one side.
+function beamCount(stem: Stem, d: number, pixel: Pixel) {
+  const { x, tip, dir } = stem
+  const count = (side: number, offset: number) => {
+    let level = 0
+    for (let i = -Math.round(0.28 * d); i <= d * 2.3; i++) {
+      if (!pixel(x + side * d * offset, tip - dir * i)) continue
+      const start = i
+      while (i < d * 2.45 && pixel(x + side * d * offset, tip - dir * (i + 1))) i++
+      if (i - start + 1 < d * 0.235) continue
+      const center = (start + i) / 2 / d
+      if (Math.abs(center - (0.22 + level * 0.74)) > 0.37) break
+      level++
+      if (level >= 3) break
+    }
+    return level
+  }
+  let beams = 0
+  for (const side of [-1, 1]) {
+    const samples = [0.21, 0.32, 0.45, 0.59].map((v) => count(side, v)).sort((a, b) => b - a)
+    beams = Math.max(beams, samples[2])
+  }
+  if (beams) return beams
+  // A detached flag curves inward as it leaves the stem. Its second curl
+  // distinguishes an isolated sixteenth from an eighth.
+  const curls = (offset: number) => {
+    const centers: number[] = []
+    for (let i = 0; i < d * 2.4; i++) {
+      if (!pixel(x + d * offset, tip - dir * i)) continue
+      const a = i
+      while (i < d * 2.4 && pixel(x + d * offset, tip - dir * (i + 1))) i++
+      if (i - a + 1 >= d * 0.23 && i - a + 1 <= d * 0.88) centers.push((a + i) / 2 / d)
+    }
+    return centers
+  }
+  const near = curls(0.25)
+  const far = curls(0.69)
+  if (near[0] >= 0.34 && near[0] <= 1.26 && far[0] - near[0] > 0.23 && far[0] - near[0] < 1) {
+    return near[1] - near[0] < 1.14 && far[1] - far[0] < 1.16 ? 2 : 1
+  }
+  return 0
+}
+
+// A dot has blank space around it. Check for a small isolated component
+// beside the note, including the adjacent space for a head on a staff line.
+function dotted(n: Note, d: number, pixel: Pixel) {
+  for (const dy of [0, -0.5, 0.5]) {
+    const y = Math.round(n.y + d * dy)
+    for (let x = Math.round(n.x + 0.71 * d); x <= n.x + 1.46 * d; x++) {
+      if (!pixel(x, y)) continue
+      const start = x
+      while (x < n.x + 1.9 * d && pixel(x + 1, y)) x++
+      if (x - start + 1 < d * 0.24 || x - start + 1 > d * 0.54) continue
+      const mid = (x + start) / 2
+      let up = y,
+        down = y
+      while (up > y - 0.65 * d && pixel(mid, up - 1)) up--
+      while (down < y + 0.65 * d && pixel(mid, down + 1)) down++
+      if (down - up + 1 < 0.23 * d || down - up + 1 > 0.56 * d) continue
+      const cy = (up + down) / 2
+      let border = 0
+      for (let a = 0; a < 16; a++) {
+        const theta = (a * Math.PI) / 8
+        border += pixel(mid + 0.3 * d * Math.cos(theta), cy + 0.3 * d * Math.sin(theta))
+      }
+      if (border <= 1) return true
+    }
+  }
+  return false
+}
+
+export function rhythmMark(n: Note, d: number, pixel: Pixel) {
+  const whole = (n.headW ?? 0) > 1.4 * d
+  const stem = whole ? undefined : stemOf(n, d, pixel)
+  const hollow = whole || (!pixel(n.x - 0.14 * d, n.y + 0.1 * d) && !pixel(n.x + 0.14 * d, n.y - 0.1 * d))
+  const beams = stem && !hollow ? beamCount(stem, d, pixel) : 0
+  const dot = dotted(n, d, pixel)
+  const duration = (hollow ? (stem ? 2 : 4) : 1 / 2 ** beams) * (dot ? 1.5 : 1)
+  return { n, stem, beams, dot, hollow, duration }
+}
+type Mark = ReturnType<typeof rhythmMark>
+type Column = { x: number; notes: Mark[]; lengths: number[] }
+
+// A beam corner can look like another head at the opposite end of the
+// same stem. Keep the head whose stem actually terminates in the beams.
+function beamCorner(mark: Mark, marks: Mark[], d: number) {
+  const stem = mark.stem
+  if (!stem || mark.n.changed || mark.n.added) return false
+  return marks.some(
+    (other) =>
+      other.stem &&
+      other.stem.dir !== stem.dir &&
+      Math.abs(other.stem.x - stem.x) < 0.19 * d &&
+      Math.abs(other.stem.tip - mark.n.y) < 0.78 * d &&
+      other.beams > mark.beams &&
+      Math.abs(other.n.y - stem.tip) < 0.78 * d,
+  )
+}
+
+// Printed heads at the same x form one attack, but the two hands can
+// release at different times. A complete staff provides strong anchors.
+function onsetTimes(columns: Column[], beats: number) {
+  const anchors = columns.map(() => [-1, -1])
+  for (const hand of [0, 1]) {
+    const total = columns.reduce((sum, c) => sum + (c.lengths[hand] || 0), 0)
+    if (total !== beats || !columns[0].lengths[hand]) continue
+    let t = 0
+    columns.forEach((c, i) => {
+      if (c.lengths[hand]) {
+        anchors[i][hand] = t
+        t += c.lengths[hand]
+      }
+    })
+  }
+  const exact = anchors.map(([a, b]) => (a >= 0 ? a : b))
+  if (exact.every((t, i) => t >= 0 && (!i || t > exact[i - 1]) && (anchors[i][1] < 0 || anchors[i][1] === t)))
+    return exact
+
+  // A run can cross staves underneath a held note. Check the merged
+  // durations as well before resolving incomplete voices.
+  let sum = 0
+  const run = columns.map((c) => {
+    const t = sum
+    sum += Math.min(c.lengths[0] || Infinity, c.lengths[1] || Infinity)
+    return t
+  })
+  if (sum === beats && anchors.every((pair, i) => pair.every((t) => t < 0 || t === run[i]))) return run
+
+  // Fit both voices to one clock. Allow space for rests and missed heads.
+  // Engraved spacing is only a weak tie breaker, never the note value.
+  let ticks = 4
+  while (
+    ticks * beats < columns.length ||
+    columns.some((c) => c.lengths.some((v) => !Number.isInteger(v * ticks)))
+  )
+    ticks *= 2
+  const end = Math.round(beats * ticks)
+  type State = { last: number; due: number[]; cost: number; prev?: State }
+  let states: State[] = [{ last: -1, due: [-1, -1], cost: 0 }]
+  const loss = (delta: number) => (delta === 0 ? 0 : 1 + Math.min(4, (Math.abs(delta) / ticks) * 2))
+  const first = columns[0].x,
+    span = columns.at(-1)!.x - first
+  for (const [index, c] of columns.entries()) {
+    const next = new Map<number, State>()
+    const last = end - (columns.length - index)
+    const estimated = span > 0 ? ((c.x - first) / span) * (beats - 0.5) : 0
+    for (const prev of states) {
+      for (let t = prev.last + 1; t <= (index === 0 ? 0 : last); t++) {
+        let cost = prev.cost + 0.08 * (t / ticks - estimated) ** 2
+        const due = [...prev.due]
+        for (const hand of [0, 1]) {
+          if (!c.lengths[hand]) continue
+          if (anchors[index][hand] >= 0) cost += 4 * loss(t - anchors[index][hand] * ticks)
+          if (due[hand] >= 0) cost += loss(t - due[hand])
+          due[hand] = t + c.lengths[hand] * ticks
+          if (due[hand] > end) cost += loss(due[hand] - end)
+        }
+        const key = due[0] * (end + ticks * 8 + 3) + due[1]
+        if ((next.get(key)?.cost ?? Infinity) > cost) next.set(key, { cost, last: t, due, prev })
+      }
+    }
+    states = [...next.values()].sort((a, b) => a.cost - b.cost).slice(0, 48)
+  }
+  const finish = (s: State) => s.cost + s.due.reduce((sum, t) => sum + (t < 0 ? 0 : loss(end - t) * 0.65), 0)
+  let best = states.sort((a, b) => finish(a) - finish(b))[0]
+  const times = []
+  while (best.prev) {
+    times.push(best.last / ticks)
+    best = best.prev
+  }
+  return times.reverse()
+}
+
+// Seconds in a chord straddle the stem. The displaced head can even
+// "see" a backwards stem through the other heads. Use the projecting
+// stroke to assign its rhythm, keeping the printed coordinates for taps.
+function alignSeconds(marks: Mark[], d: number, pixel: Pixel) {
+  const positions = new Map<Mark, number>()
+  for (const shifted of marks) {
+    if ((shifted.n.headW ?? 0) > 1.4 * d) continue
+    for (const normal of marks) {
+      const { stem } = normal
+      if (!stem || positions.has(normal)) continue
+      const dx = ((normal.n.x - shifted.n.x) * stem.dir) / d
+      const dy = Math.abs(normal.n.y - shifted.n.y) / d
+      if (dx < 0.8 || dx > 1.38 || dy < 0.3 || dy > 0.7) continue
+      if (Math.abs(stem.x - (normal.n.x + shifted.n.x) / 2) > 0.19 * d) continue
+      if ((stem.tip - shifted.n.y) * stem.dir < 1.2 * d) continue
+      // A stroke ending at another head is the inside of the chord.
+      if (
+        marks.some(
+          (o) =>
+            Math.abs(o.n.x - shifted.n.x) < 0.3 * d &&
+            (stem.tip - o.n.y) * stem.dir < 0.65 * d &&
+            Math.abs(stem.tip - o.n.y) < 0.75 * d,
+        )
+      )
+        continue
+      if (shifted.stem && Math.abs(shifted.stem.x - stem.x) > 0.23 * d) continue
+      if (![0.15, 0.45, 0.8].every((t) => pixel(stem.x, shifted.n.y + t * stem.dir * d))) continue
+      positions.set(shifted, normal.n.x)
+      shifted.stem = stem
+      shifted.beams = normal.beams
+      shifted.duration = normal.duration
+      break
+    }
+  }
+  return (m: Mark) => positions.get(m) ?? m.n.x
+}
+
+export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
+  const marks = bar.notes.map((n) => rhythmMark(n, d, pixel))
+  const onsetX = alignSeconds(marks, d, pixel)
+  marks.sort((a, b) => onsetX(a) - onsetX(b))
+  const columns: Column[] = []
+  for (const mark of marks) {
+    if (beamCorner(mark, marks, d)) continue
+    const { n } = mark
+    const x = onsetX(mark)
+    let column = columns.at(-1)
+    const shiftedWhole =
+      mark.hollow &&
+      !mark.stem &&
+      column?.notes.some((m) => m.hollow && !m.stem && Math.abs(m.n.y - n.y) < 0.75 * d) &&
+      x - column.x < 1.8 * d
+    if (!column || (x - column.x > d * 0.55 && !shiftedWhole)) {
+      column = { x, notes: [], lengths: [0, 0] }
+      columns.push(column)
+    }
+    column.notes.push(mark)
+  }
+  if (!columns.length) return
+  bar.notes = []
+  for (const c of columns) {
+    for (const m of c.notes) {
+      const stem = m.stem
+      if (stem) {
+        const same = c.notes.filter(
+          (o) =>
+            o.stem &&
+            o.stem.dir === stem.dir &&
+            Math.abs(o.stem.x - stem.x) < 0.25 * d &&
+            Math.abs(o.stem.tip - stem.tip) < 0.25 * d,
+        )
+        if (same.some((o) => o.hollow)) m.duration = 2
+        if (same.some((o) => o.dot)) m.duration = (same.some((o) => o.hollow) ? 2 : 1 / 2 ** m.beams) * 1.5
+      }
+      let hand = m.n.y >= mid ? 1 : 0
+      // A beamed arpeggio can extend past the midpoint between staves.
+      if (stem && m.beams && Math.abs(m.n.y - mid) < d) {
+        const neighbor = marks.find(
+          (o) =>
+            o.stem &&
+            o.beams === m.beams &&
+            o.stem.dir === stem.dir &&
+            (o.n.y - mid) * stem.dir > (m.n.y - mid) * stem.dir &&
+            Math.abs(o.stem.tip - stem.tip) < 0.42 * d &&
+            Math.abs(o.stem.x - stem.x) < 5 * d &&
+            Math.abs(o.stem.x - stem.x) > d &&
+            [0.25, 0.5, 0.75].every((t) =>
+              pixel(
+                stem.x + t * (o.stem!.x - stem.x),
+                stem.tip + t * (o.stem!.tip - stem.tip) - stem.dir * d * 0.22,
+              ),
+            ),
+        )
+        if (neighbor) hand = neighbor.n.y >= mid ? 1 : 0
+      }
+      c.lengths[hand] = Math.min(c.lengths[hand] || Infinity, m.duration)
+    }
+  }
+  const times = onsetTimes(columns, bar.beats)
+  columns.forEach((c, i) => {
+    for (const { n, duration } of c.notes) {
+      if (!n.changed && !n.added) {
+        n.t = times[i]
+        n.d = Math.min(duration, bar.beats - n.t)
+      }
+      bar.notes.push(n)
+    }
+  })
+}

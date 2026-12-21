@@ -1,0 +1,41 @@
+{
+  "name": "piano-folio",
+  "version": "0.1.26",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "start": "npm run build && vite preview",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "sample": "node scripts/sample.mjs",
+    "format": "prettier --write src scripts/*.ts scripts/*.mjs tests vite.config.ts index.html",
+    "apk": "bash scripts/android.sh",
+    "tablet-qr": "node scripts/send-apk.mjs",
+    "test:pdf": "node --experimental-strip-types scripts/test-pdf.mjs"
+  },
+  "dependencies": {
+    "dompurify": "^3.5.1",
+    "fflate": "^0.8.4",
+    "idb-keyval": "^6.3.0",
+    "lucide-react": "^1.94.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^5.7.284",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "verovio": "^6.4.1"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "^0.1.100",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vite-plugin-pwa": "^1.3.0"
+  }
+}

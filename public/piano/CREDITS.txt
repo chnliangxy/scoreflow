@@ -1,0 +1,6 @@
+Salamander Grand Piano V3 — Alexander Holm
+https://github.com/sfzinstruments/SalamanderGrandPiano
+Creative Commons Attribution 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+Selection of MP3 samples from https://tonejs.github.io/audio/salamander/
+Used with playback transposition and volume envelopes.

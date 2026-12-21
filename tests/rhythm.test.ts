@@ -1,0 +1,87 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { timeBar } from '../src/rhythm.ts'
+import { timeline, type Bar, type Note } from '../src/model.ts'
+
+// A dotted eighth and three sixteenths against three regular eighths.
+// Use intentionally non-proportional engraving distances.
+test('复拍子按两手各自的附点、符杠和时值排音，同时起音可不同时释放', () => {
+  const notes: Note[] = []
+  const width = 950
+  const ink = new Uint8Array(width * 420)
+  function rect(x: number, y: number, w: number, h: number) {
+    for (let j = y; j < y + h; j++) ink.fill(1, j * width + x, j * width + x + w)
+  }
+  function head(x: number, y: number, m: number) {
+    notes.push({ m, x, y, t: 0, d: 1 })
+    rect(x - 10, y - 7, 21, 15)
+    rect(x - 10, y, 2, 78)
+  }
+  for (let k = 0; k < 4; k++) {
+    const x = 40 + k * 220
+    for (const dx of [0, 90, 130, 174]) head(x + dx, 50, 72)
+    rect(x - 10, 118, 176, 10)
+    rect(x + 80, 103, 86, 10)
+    rect(x + 17, 47, 7, 7)
+    for (const dx of [0, 54, 130]) head(x + dx, 240, 48)
+    rect(x - 10, 308, 132, 10)
+  }
+  const bar: Bar = {
+    x: 0,
+    y: 0,
+    w: width,
+    h: 420,
+    row: 0,
+    beats: 6,
+    signature: '12/8',
+    notes: notes.sort((a, b) => a.x - b.x),
+  }
+  timeBar(bar, 20, 185, (x, y) => ink[Math.round(y) * width + Math.round(x)] || 0)
+  assert.deepEqual(
+    bar.notes.filter((n) => n.m === 72).map((n) => n.d),
+    Array(4).fill([0.75, 0.25, 0.25, 0.25]).flat(),
+  )
+  assert.deepEqual(
+    bar.notes.filter((n) => n.m === 48).map((n) => [n.t, n.d]),
+    Array.from({ length: 12 }, (_, i) => [i / 2, 0.5]),
+  )
+  const { entries } = timeline([{ bars: [bar, { ...bar, beats: 4.5, signature: '9/8', notes: [] }] }])
+  assert.equal((entries[1].start * 60) / 90, 4)
+})
+
+for (const dir of [1, -1]) {
+  test('错位二度与共用符干的附点二分和弦同时起奏，方向 ' + dir, () => {
+    const notes = [0, 1, 3, 6]
+      .map((step, i) => ({
+        x: 100 + (i ? 10 : -10) * dir,
+        y: 160 - step * 10 * dir,
+        m: 60 + step * dir,
+        t: 0,
+        d: 1,
+      }))
+      .sort((a, b) => a.x - b.x)
+    const bar: Bar = { x: 0, y: 0, w: 300, h: 300, row: 0, beats: 3, notes }
+    timeBar(bar, 20, 50, (x, y) =>
+      Number(
+        (Math.abs(x - 100) <= 1 && (y - 160) * dir >= -60 && (y - 160) * dir <= 65) ||
+          (x - (100 + 10 * dir + 20)) ** 2 + (y - (160 - 60 * dir)) ** 2 <= 9,
+      ),
+    )
+    const { attacks } = timeline([{ bars: [bar] }])
+    assert.equal(attacks.length, 1)
+    assert.deepEqual(
+      attacks[0].notes.map((n) => n.d),
+      [3, 3, 3, 3],
+    )
+    assert.equal(new Set(bar.notes.map((n) => n.x)).size, 2)
+  })
+}
+test('紧邻的独立符干仍分开起奏', () => {
+  const notes = [90, 112].map((x, i) => ({ x, y: 160 - i * 10, m: 60 + i, t: 0, d: 1 }))
+  const bar: Bar = { x: 0, y: 0, w: 300, h: 300, row: 0, beats: 4, notes }
+  timeBar(bar, 20, 50, (x, y) => Number(notes.some((n) => x === n.x - 10 && y >= n.y && y < n.y + 60)))
+  assert.deepEqual(
+    bar.notes.map((n) => n.t),
+    [0, 2],
+  )
+})
