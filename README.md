@@ -1,6 +1,8 @@
-# 自由钢琴谱 · Piano Folio
+# ScoreFlow · 自由钢琴谱
 
-一款面向手机和平板的钢琴谱阅读器，支持 Android 和 Web。导入本地乐谱，点选音符试听，或打开麦克风，让谱面跟随演奏进度翻页。日常使用无需账号或云端识谱服务。
+导入 PDF 或乐谱图片，ScoreFlow 会在本地识别钢琴谱。打开麦克风，乐谱就会跟随琴声自动翻页。用手机演奏时，可以放大单行谱面，让它随演奏分段滚动，右半屏留给接下来要弹的音符。
+
+支持 Android 和 Web，离线可用，无需注册。
 
 ## 功能
 
@@ -14,8 +16,8 @@
 使用 Node.js 24 和 npm。
 
 ```sh
-git clone https://github.com/chnliangxy/piano-folio.git
-cd piano-folio
+git clone https://github.com/chnliangxy/scoreflow.git
+cd scoreflow
 npm ci
 npm run dev
 ```
