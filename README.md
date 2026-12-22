@@ -4,6 +4,8 @@
 
 支持 Android 和 Web，离线可用，无需注册。
 
+![ScoreFlow 手机横屏单行演奏，听音跟随光标标出当前弹奏位置，右侧保留后续小节供预读](docs/images/single-line-follow.jpg)
+
 ## 功能
 
 - **曲谱库**　导入 PDF、PNG、JPEG、WebP、MusicXML 和 MXL，按文件夹、收藏和最近打开管理。
