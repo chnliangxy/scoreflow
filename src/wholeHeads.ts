@@ -1,3 +1,4 @@
+import { outerSteps, hasLedgerSupport } from './ledger.ts'
 type Staff = { x: number; y: number; d: number; end: number }
 type WholeHead = { x: number; y: number; k: number }
 
@@ -15,7 +16,7 @@ export function wholeHeads(
   const crowded: WholeHead[] = []
   const stemmed = new Set<WholeHead>()
   const step = Math.max(1, Math.floor(d / 16))
-  for (let k = -10; k <= 18; k++) {
+  for (let k = -outerSteps; k <= 8 + outerSteps; k++) {
     const y = staff.y + (k * d) / 2
     let first = -1,
       last = -1
@@ -23,6 +24,7 @@ export function wholeHeads(
       if (first < 0) return
       const x = (first + last) / 2
       first = -1
+      if (!hasLedgerSupport(x, y, k, staff, pixel)) return
       const head = { x, y, k }
       heads.push(head)
       for (const dir of [-1, 1]) {
@@ -68,6 +70,7 @@ export function wholeHeads(
       heads.some((o) => !stemmed.has(o) && Math.abs(h.k - o.k) === 2 && Math.abs(h.x - o.x) < 0.2 * d),
   )
   for (const h of crowded) {
+    if (!hasLedgerSupport(h.x, h.y, h.k, staff, pixel)) continue
     if (accepted.some((o) => o.k === h.k && Math.abs(o.x - h.x) < d)) continue
     for (const side of [-1, 1]) {
       if (
@@ -103,7 +106,7 @@ export function stackedWholes(
 ) {
   const d = staff.d
   const stacks: WholeHead[] = []
-  for (let k = -10; k <= 18; k++) {
+  for (let k = -outerSteps; k <= 8 + outerSteps; k++) {
     const y = staff.y + (k * d) / 2
     for (let x = Math.ceil(left); x < right; x++) {
       if (!pixel(x - 0.5 * d, y - 0.17 * d) || pixel(x, y - 0.16 * d) || pixel(x, y + 0.16 * d)) continue
@@ -116,7 +119,7 @@ export function stackedWholes(
       )
         continue
       if (hit(-0.91, -0.2) || hit(0.91, 0.2) || hit(-0.08, -0.24) || hit(0.08, 0.24)) continue
-      stacks.push({ x, y, k })
+      if (hasLedgerSupport(x, y, k, staff, pixel)) stacks.push({ x, y, k })
     }
   }
   for (const h of stacks) {

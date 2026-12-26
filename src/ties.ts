@@ -13,6 +13,13 @@ export function tieArc(a: Note, b: Note, d: number, pixel: Pixel) {
       if (span < 0.8 * d) continue
       for (const offset of [0, 0.25, 0.5, 0.75])
         for (const rise of [0.4, 0.6, 0.8, 1]) {
+          // The ends of adjacent ledger lines can resemble the slopes
+          // of a short tie. Require ink across the gap at its apex.
+          if (
+            span < 2 * d &&
+            ![-0.08, 0, 0.08].some((v) => pixel(start + span / 2, a.y + side * d * (offset + rise + v)))
+          )
+            continue
           let hits = 0,
             clear = 0,
             curved = 0
