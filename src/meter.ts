@@ -176,7 +176,10 @@ export function readMeter(
   }
 }
 
-export function readTempo(ink: Uint8Array, w: number, h: number, upper: Staff): number | undefined {
+export function readTempo(ink: Uint8Array, w: number, h: number, upper: Staff) {
+  return tempoMark(ink, w, h, upper)?.bpm
+}
+export function tempoMark(ink: Uint8Array, w: number, h: number, upper: Staff) {
   const { d, x, y } = upper
   if (d < 5) return
   const read: Pixel = (i, j) => ink[j * w + i] || 0
@@ -223,7 +226,8 @@ export function readTempo(ink: Uint8Array, w: number, h: number, upper: Staff): 
         if (!digit) break
         result += digit
       }
-      if (+result >= 25 && +result <= 240) return +result
+      if (+result >= 25 && +result <= 240)
+        return { bpm: +result, left: left - 2 * d, right: next, top, bottom }
     }
   }
 }

@@ -1,3 +1,4 @@
+import { timeline } from '../src/model.ts'
 import { PDFDocument } from 'pdf-lib'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -169,4 +170,92 @@ test('长符杠与谱线重合或插在两条线之间，仍保留整行双谱�
     [200.5, 440.5],
   )
   assert.ok(result.bars.length)
+})
+
+test('跨越谱间中线的上加线仍从下谱表计算音高', () => {
+  const ctx = createCanvas(1200, 800).getContext('2d')
+  ctx.fillStyle = 'white'
+  ctx.fillRect(0, 0, 1200, 800)
+  ctx.fillStyle = 'black'
+  for (const y of [200, 420]) for (let j = 0; j < 5; j++) ctx.fillRect(80, y + j * 20, 1040, 2)
+  for (const [x, lines] of [
+    [330, 4],
+    [510, 5],
+  ]) {
+    const y = 420 - lines * 20
+    for (let j = 1; j <= lines; j++) ctx.fillRect(x - 20, 420 - j * 20, 40, 2)
+    ctx.beginPath()
+    ctx.ellipse(x, y, 11, 9, -0.35, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.fillRect(x - 11, y, 2, 110)
+  }
+  const { bars } = readPage(ctx.getImageData(0, 0, 1200, 800).data, 1200, 800)
+  assert.deepEqual(
+    bars[0].notes.map((n) => n.m),
+    [71, 74],
+  )
+})
+
+for (const dir of [-1, 1])
+  for (const d of [16, 21, 26]) {
+    test(`加线穿过错位四音和弦，共用符干只起奏一次 (方向 ${dir}, 间距 ${d})`, () => {
+      const ctx = createCanvas(1300, 900).getContext('2d')
+      ctx.fillStyle = 'white'
+      ctx.fillRect(0, 0, 1300, 900)
+      ctx.fillStyle = 'black'
+      const top = 200
+      for (const y of [top, top + 14 * d])
+        for (let k = 0; k < 5; k++) ctx.fillRect(60, y + k * d - 1, 1180, 2)
+      const y = top + (dir < 0 ? 5 : -1) * d
+      for (const x of [480, 670]) {
+        ctx.fillRect(x - 1.45 * d, y - 0.09 * d, 2.9 * d, 0.18 * d)
+        ctx.fillRect(x + dir * 0.58 * d - d, y - dir * d - 0.09 * d, 2 * d, 0.18 * d)
+        ctx.fillRect(x - d * 0.052, Math.min(y - 1.5 * dir * d, y + 4.25 * dir * d), d * 0.104, 5.75 * d)
+        for (const [side, step] of [
+          [1, -1],
+          [1, 1.5],
+          [1, 0.5],
+          [-1, 0],
+        ]) {
+          ctx.beginPath()
+          ctx.ellipse(
+            x + side * dir * 0.58 * d,
+            y + step * dir * -d,
+            0.65 * d,
+            0.49 * d,
+            -0.4,
+            0,
+            Math.PI * 2,
+          )
+          ctx.fill()
+        }
+      }
+      const { bars } = readPage(ctx.getImageData(0, 0, 1300, 900).data, 1300, 900)
+      assert.deepEqual(
+        timeline([{ bars }]).attacks.map((a) => a.notes.length),
+        [4, 4],
+      )
+    })
+  }
+
+test('密集三度叠置时连续恢复中间符头，并将右侧二度归入同一和弦', () => {
+  const ctx = createCanvas(1200, 800).getContext('2d')
+  ctx.fillStyle = 'white'
+  ctx.fillRect(0, 0, 1200, 800)
+  ctx.fillStyle = 'black'
+  const d = 21
+  for (const y of [200, 470]) for (let k = 0; k < 5; k++) ctx.fillRect(60, y + k * d, 1080, 2)
+  for (const x of [400, 540]) {
+    ctx.fillRect(x + 11, 160, 3, x === 400 ? 136 : 115)
+    for (const step of x === 400 ? [1.5, 2.5, 3.5, 4.5] : [1.5, 2.5, 3.5, 1]) {
+      ctx.beginPath()
+      ctx.ellipse(x + (step === 1 ? 25 : 0), 201 + d * step, 13.7, 10.3, -0.4, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  const { bars } = readPage(ctx.getImageData(0, 0, 1200, 800).data, 1200, 800)
+  assert.deepEqual(
+    timeline([{ bars }]).attacks.map((a) => a.notes.length),
+    [4, 4],
+  )
 })

@@ -6,7 +6,7 @@ export class KeyActivity {
   private voices: { m: number; down: number; up: number }[] = []
 
   schedule({ at, notes }: Attack) {
-    for (const { m, d } of notes) this.voices.push({ m, down: at, up: at + d })
+    for (const { m, d, roll = 0 } of notes) this.voices.push({ m, down: at + roll, up: at + d })
   }
 
   at(beat: number) {

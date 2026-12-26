@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private static final String INDEX = "https://" + HOST + "/index.html";
     private WebView web;
     private PianoMic mic;
+    private PianoMidi midi;
     private ValueCallback<Uri[]> openCallback;
     private byte[] pdf;
     private boolean readerFullscreen;
@@ -78,11 +79,14 @@ public final class MainActivity extends Activity {
                 openCallback = callback;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
                 pick.setType("*/*");
+                pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
                 startActivityForResult(pick, OPEN);
                 return true;
             }
         });
         web.addJavascriptInterface(new FolioFiles(), "FolioFiles");
+        midi = new PianoMidi(this, web, INDEX);
+        web.addJavascriptInterface(midi, "FolioMidi");
         mic = new PianoMic(this, web, INDEX);
         web.addJavascriptInterface(mic, "FolioMic");
         web.loadUrl(INDEX);
@@ -102,6 +106,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == PianoMidi.REQUEST) midi.permissionResult(results);
         if (code == PianoMic.REQUEST) mic.permissionResult();
     }
 
@@ -179,7 +184,16 @@ public final class MainActivity extends Activity {
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
         if (uri != null && !"content".equals(uri.getScheme())) uri = null;
         if (code == OPEN && openCallback != null) {
-            openCallback.onReceiveValue(uri == null ? null : new Uri[]{uri});
+            java.util.Set<Uri> files = new java.util.LinkedHashSet<>();
+            android.content.ClipData clip = result == RESULT_OK && data != null ? data.getClipData() : null;
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri item = clip.getItemAt(i).getUri();
+                    if (item != null && "content".equals(item.getScheme())) files.add(item);
+                }
+            }
+            if (uri != null) files.add(uri);
+            openCallback.onReceiveValue(files.isEmpty() ? null : files.toArray(new Uri[0]));
             openCallback = null;
         } else if (code == SAVE) {
             final byte[] bytes = pdf;
@@ -204,6 +218,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (readerFullscreen) applyReaderFullscreen();
+        midi.resume();
         mic.resume();
     }
     @Override protected void onPause() {
@@ -211,6 +226,7 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
     @Override protected void onStop() {
+        midi.background();
         mic.background();
         web.evaluateJavascript("window.dispatchEvent(new Event('folio-background'))", null);
         web.onPause();
@@ -221,6 +237,7 @@ public final class MainActivity extends Activity {
         web.onResume();
     }
     @Override protected void onDestroy() {
+        midi.destroy();
         mic.destroy();
         if (openCallback != null) openCallback.onReceiveValue(null);
         web.destroy();

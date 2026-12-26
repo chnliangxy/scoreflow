@@ -29,7 +29,9 @@ export class ScoreMatcher {
   private bars = new Map<number, number[]>()
   private repeats: { turn: number; end: number }[] = []
   private heard?: (notes: number[]) => void
-  constructor(attacks: Attack[], beat: number, heard?: (notes: number[]) => void) {
+  private midi: boolean
+  constructor(attacks: Attack[], beat: number, heard?: (notes: number[]) => void, midi = false) {
+    this.midi = midi
     this.heard = heard
     this.attacks = attacks
     attacks.forEach((a, i) => {
@@ -82,7 +84,18 @@ export class ScoreMatcher {
         next.at - this.attacks[this.cursor].at > 0.125 ||
         !next.notes.some((n) => notes.includes(n.m))) &&
       notes.every((m) => !last.notes.includes(m) && this.attacks[this.cursor].notes.some((n) => n.m === m))
-    if (last && (time - last.time < 0.075 || lateChordKey)) {
+    // A new MIDI attack is explicit, including a rapid repeated key.
+    const midiChord =
+      this.midi &&
+      last?.matched !== undefined &&
+      time - last.time < 0.035 &&
+      notes.every((m) => !last.notes.includes(m) && this.attacks[last.matched!].notes.some((n) => n.m === m))
+    if (
+      last &&
+      (this.midi
+        ? midiChord || (lateChordKey && !next?.notes.some((n) => notes.includes(n.m)))
+        : time - last.time < 0.075 || lateChordKey)
+    ) {
       last.notes = Array.from(new Set([...last.notes, ...notes]))
       if (last.matched !== undefined) return
       notes = last.notes

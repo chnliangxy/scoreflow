@@ -12,6 +12,8 @@ export function wholeHeads(
   const { d } = staff
   if (d < 8) return []
   const heads: WholeHead[] = []
+  const crowded: WholeHead[] = []
+  const stemmed = new Set<WholeHead>()
   const step = Math.max(1, Math.floor(d / 16))
   for (let k = -10; k <= 18; k++) {
     const y = staff.y + (k * d) / 2
@@ -21,14 +23,15 @@ export function wholeHeads(
       if (first < 0) return
       const x = (first + last) / 2
       first = -1
+      const head = { x, y, k }
+      heads.push(head)
       for (const dir of [-1, 1]) {
         for (let i = Math.round(0.44 * d); i <= d * 0.72; i++) {
           let j = Math.round(0.22 * d)
           while (j <= 1.65 * d && pixel(x - dir * i, y + dir * j)) j++
-          if (j > 1.65 * d) return
+          if (j > 1.65 * d) stemmed.add(head)
         }
       }
-      heads.push({ x, y, k })
     }
     for (let x = Math.round(left); x < right; x += step) {
       if (!pixel(x - 0.62 * d, y - 0.16 * d) || !pixel(x + 0.62 * d, y - 0.16 * d)) continue
@@ -45,12 +48,38 @@ export function wholeHeads(
         for (const dx of [-0.89, 0.89]) outside += pixel(x + dx * d, y + sign * 0.17 * d)
         for (const dx of [-0.5, -0.41, 0.41, 0.5]) flanks += pixel(x + dx * d, y + sign * 0.24 * d)
       }
-      if (inside > 1 || outside > 1 || edges < 4 || flanks < 7) continue
+      if (inside > 1 || edges < 4 || flanks < 7) continue
+      if (outside > 1) {
+        // A displaced whole head can touch two stacked neighbours on one
+        // side. Require a complete rim and opening before reconsidering it.
+        if (outside === 2 && edges === 6 && flanks === 8 && !inside) crowded.push({ x, y, k })
+        continue
+      }
       if (first >= 0 && x - last > d * 0.5) finish()
       if (first < 0) first = x
       last = x
     }
     finish()
   }
-  return heads
+  // Touching whole heads can form a solid vertical edge like a stem.
+  const accepted = heads.filter(
+    (h) =>
+      !stemmed.has(h) ||
+      heads.some((o) => !stemmed.has(o) && Math.abs(h.k - o.k) === 2 && Math.abs(h.x - o.x) < 0.2 * d),
+  )
+  for (const h of crowded) {
+    if (accepted.some((o) => o.k === h.k && Math.abs(o.x - h.x) < d)) continue
+    for (const side of [-1, 1]) {
+      if (
+        ![-1, 1].every((delta) =>
+          accepted.some((o) => o.k === h.k + delta && Math.abs((o.x - h.x) * side - 1.4 * d) < 0.2 * d),
+        )
+      )
+        continue
+      const peers = crowded.filter((o) => o.k === h.k && Math.abs(o.x - h.x) < d * 0.5)
+      accepted.push({ ...h, x: (h.x + peers.at(-1)!.x) / 2 })
+      break
+    }
+  }
+  return accepted
 }

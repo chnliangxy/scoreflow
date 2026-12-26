@@ -1,3 +1,4 @@
+import { engrave } from './engrave'
 import { pdfPaths } from './pdfPaths'
 import { readPage, retimePage, type Shape } from './localScore'
 import {
@@ -10,7 +11,7 @@ import {
 } from './rhythmUpgrade'
 import { detectLayout, cleanCanvas, needsLayout } from './margins'
 import { createStore, del, set, values } from 'idb-keyval'
-import { keyBlue, headRadii, isBlack, nameOf, type Page, type Sheet } from './model'
+import { keyBlue, headRadii, isBlack, type Page, type Sheet } from './model'
 const db = createStore('folio-library', 'sheets')
 export const store = (s: Sheet) => set(s.id, s, db)
 export const remove = (id: string) => del(id, db)
@@ -106,6 +107,15 @@ export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
     try {
       await drawImage(page.image, c)
       const data = c.getContext('2d')!.getImageData(0, 0, w, h).data
+      // Restoring missing heads needs a fresh scan. Preserve manual edits
+      // and PDF vector positions when only the raster preview is available.
+      if (
+        page.local === 'image' &&
+        !page.bars.some((b) => b.notes.some((n) => n.changed || n.added || n.mute))
+      ) {
+        const result = readPage(data, w, h, [], initialBeats)
+        if (result.bars.length === page.bars.length) return result
+      }
       return retimePage(data, w, h, page.bars, initialBeats)
     } finally {
       c.width = 0
@@ -168,8 +178,9 @@ export async function importScore(file: File, progress: (msg: string) => void, s
     progress('正在读取 PDF 文件')
     const data = await file.arrayBuffer()
     progress('正在解析 PDF')
-    const doc = await pdf.getDocument({ data }).promise
+    const task = pdf.getDocument({ data })
     try {
+      const doc = await task.promise
       if (doc.numPages > 100) throw Error('单次最多导入 100 页，请拆分文件')
       if (preset) {
         title = 'River Flows in You'
@@ -200,7 +211,7 @@ export async function importScore(file: File, progress: (msg: string) => void, s
         }
       }
     } finally {
-      await doc.destroy()
+      await task.destroy()
     }
   } else if (ext && ['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
     format = '图片'
@@ -242,7 +253,7 @@ export async function importScore(file: File, progress: (msg: string) => void, s
     source: file,
   }
 }
-async function scanImage(p: Page, initialBeats: number) {
+export async function scanImage(p: Page, initialBeats: number) {
   const c = paper(p.w, p.h)
   try {
     await drawImage(p.image, c)
@@ -264,6 +275,25 @@ export async function recognizePage(p: Page, initialBeats = 4) {
   const data = await res.json()
   return data.bars as Page['bars']
 }
+const rendered = new WeakMap<Page['bars'], Promise<Blob>>()
+export function editedImage(page: Page) {
+  if (!page.bars.some((b) => b.notes.some((n) => n.changed || n.added))) return Promise.resolve(page.image)
+  const cached = rendered.get(page.bars)
+  if (cached) return cached
+  const task = (async () => {
+    const c = paper(page.w, page.h)
+    try {
+      await drawImage(page.image, c)
+      engrave(c.getContext('2d')!, page.bars)
+      return await asBlob(c)
+    } finally {
+      c.width = 0
+    }
+  })()
+  rendered.set(page.bars, task)
+  return task
+}
+
 export async function exportPDF(s: Sheet) {
   const { PDFDocument } = await import('pdf-lib')
   const doc = await PDFDocument.create()
@@ -271,7 +301,7 @@ export async function exportPDF(s: Sheet) {
   doc.setAuthor(s.author)
   for (const [index, page] of s.pages.entries()) {
     const c = paper(page.w, page.h)
-    await drawImage(page.image, c)
+    await drawImage(await editedImage(page), c)
     if (page.layout) cleanCanvas(c, page.layout, index + 1, s.pages.length)
     const ctx = c.getContext('2d')!,
       u = page.w / 1000
@@ -279,7 +309,7 @@ export async function exportPDF(s: Sheet) {
     for (const b of page.bars)
       for (const n of b.notes) {
         const blue = s.black && isBlack(n.m) && !n.mute
-        if (blue && !n.added) {
+        if (blue) {
           const { rx, ry } = headRadii(n, u)
           ctx.save()
           ctx.globalCompositeOperation = 'screen'
@@ -288,17 +318,6 @@ export async function exportPDF(s: Sheet) {
           ctx.ellipse(n.x, n.y, rx, ry, (-22 * Math.PI) / 180, 0, 2 * Math.PI)
           ctx.fill()
           ctx.restore()
-        }
-        if (n.added && !n.mute) {
-          ctx.fillStyle = blue ? keyBlue : '#ad4e27'
-          ctx.beginPath()
-          ctx.arc(n.x, n.y, 5 * u, 0, 2 * Math.PI)
-          ctx.fill()
-        }
-        if (n.changed) {
-          ctx.font = 'bold ' + u * 11 + 'px sans-serif'
-          ctx.fillStyle = '#ad4e27'
-          ctx.fillText(n.mute ? '×' : nameOf(n.m), n.x - 6 * u, n.y - 10 * u)
         }
       }
     for (const ink of page.ink) {

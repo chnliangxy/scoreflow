@@ -220,6 +220,13 @@ function alignSeconds(marks: Mark[], d: number, pixel: Pixel) {
       )
         continue
       if (shifted.stem && Math.abs(shifted.stem.x - stem.x) > 0.23 * d) continue
+      const back = shifted.stem
+      if (
+        back &&
+        back.dir !== stem.dir &&
+        !marks.some((o) => Math.abs(o.n.x - normal.n.x) < 0.3 * d && Math.abs(o.n.y - back.tip) < 0.8 * d)
+      )
+        continue
       if (![0.15, 0.45, 0.8].every((t) => pixel(stem.x, shifted.n.y + t * stem.dir * d))) continue
       positions.set(shifted, normal.n.x)
       shifted.stem = stem
@@ -233,20 +240,83 @@ function alignSeconds(marks: Mark[], d: number, pixel: Pixel) {
 
 export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
   const marks = bar.notes.map((n) => rhythmMark(n, d, pixel))
-  const onsetX = alignSeconds(marks, d, pixel)
+  // A filled and an open head sharing a two-direction stem denote
+  // simultaneous voices on one key. Keep the longer release.
+  for (const m of [...marks]) {
+    if (m.hollow || m.n.changed || m.n.added) continue
+    const { x, y } = m.n
+    for (const side of [-1, 1]) {
+      const other = marks.find(
+        (o) => o.hollow && Math.abs(o.n.y - y) < 0.2 * d && Math.abs(o.n.x - x - side * 1.08 * d) < 0.25 * d,
+      )
+      const centre = other?.n.x ?? x + side * 1.06 * d
+      const shared = [0.45, 0.5, 0.55, 0.6].some((dx) =>
+        [-1, 1].every((dir) => [0.6, 1, 1.4, 1.8].every((v) => pixel(x + side * dx * d, y + dir * v * d))),
+      )
+      if (!shared) continue
+      if (
+        !other &&
+        ![-1, 1].every(
+          (dir) => !pixel(centre - dir * 0.2 * d, y + dir * 0.15 * d) && pixel(centre, y + dir * 0.36 * d),
+        )
+      )
+        continue
+      if (other && (other.n.changed || other.n.added)) continue
+      m.duration = other?.duration === 3 ? 3 : 2
+      m.beams = 0
+      if (other) marks.splice(marks.indexOf(other), 1)
+      break
+    }
+  }
+  const aligned = alignSeconds(marks, d, pixel)
+  // Anchor displaced whole heads before sorting, even when the other
+  // hand has a note between their printed x positions.
+  const whole = marks.filter((m) => m.hollow && !m.stem)
+  const shifted = new Map<Mark, number>()
+  // Opposing voices can meet on one stem axis. Align the entire
+  // down-stem chord without copying the other voice's duration.
+  for (const right of marks) {
+    const stem = right.stem
+    if (!stem || stem.dir !== 1 || aligned(right) !== right.n.x) continue
+    const left = marks.find(
+      (o) =>
+        o.stem?.dir === -1 &&
+        Math.abs(o.stem.x - stem.x) < 0.16 * d &&
+        Math.abs(right.n.x - o.n.x - 1.1 * d) < 0.26 * d &&
+        Math.abs(right.n.y - o.n.y - 0.5 * d) < 0.17 * d &&
+        o.stem.tip < o.n.y - 1.6 * d &&
+        stem.tip > right.n.y + 1.6 * d,
+    )
+    if (!left) continue
+    for (const m of marks)
+      if (
+        m.stem?.dir === 1 &&
+        Math.abs(m.stem.x - stem.x) < 0.18 * d &&
+        Math.abs(m.stem.tip - stem.tip) < 0.25 * d
+      )
+        shifted.set(m, left.n.x)
+  }
+  for (const right of whole) {
+    const left = whole.find(
+      (o) =>
+        right.n.x - o.n.x > d * 0.7 &&
+        right.n.x - o.n.x < d * 1.8 &&
+        Math.abs(Math.abs(right.n.y - o.n.y) - d * 0.5) < 0.2 * d,
+    )
+    if (left)
+      for (const m of whole) {
+        if (Math.abs(m.n.x - right.n.x) < d * 0.35 && Math.abs(m.n.y - right.n.y) < 5 * d)
+          shifted.set(m, left.n.x)
+      }
+  }
+  const onsetX = (m: Mark) => shifted.get(m) ?? aligned(m)
   marks.sort((a, b) => onsetX(a) - onsetX(b))
   const columns: Column[] = []
   for (const mark of marks) {
     if (beamCorner(mark, marks, d)) continue
-    const { n } = mark
     const x = onsetX(mark)
     let column = columns.at(-1)
-    const shiftedWhole =
-      mark.hollow &&
-      !mark.stem &&
-      column?.notes.some((m) => m.hollow && !m.stem && Math.abs(m.n.y - n.y) < 0.75 * d) &&
-      x - column.x < 1.8 * d
-    if (!column || (x - column.x > d * 0.55 && !shiftedWhole)) {
+    if (!column || x - column.x > d * 0.55) {
       column = { x, notes: [], lengths: [0, 0] }
       columns.push(column)
     }
@@ -256,6 +326,12 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
   bar.notes = []
   for (const c of columns) {
     for (const m of c.notes) {
+      if (
+        m.hollow &&
+        !m.stem &&
+        c.notes.some((o) => o.hollow && !o.stem && o.dot && Math.abs(m.n.y - o.n.y) < 5 * d)
+      )
+        m.duration = 6
       const stem = m.stem
       if (stem) {
         const same = c.notes.filter(

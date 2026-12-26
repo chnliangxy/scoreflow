@@ -85,3 +85,60 @@ test('紧邻的独立符干仍分开起奏', () => {
     [0, 2],
   )
 })
+
+test('同音双声部共享双向符干，只弹一次并保留二分音符时值', () => {
+  const notes = [90, 110].map((x) => ({ x, y: 140, m: 60, t: 0, d: 1 }))
+  const bar: Bar = { x: 0, y: 0, w: 300, h: 300, row: 0, beats: 4, notes }
+  timeBar(bar, 20, 100, (x, y) =>
+    Number((Math.abs(x - 100) <= 1 && Math.abs(y - 140) < 60) || (x - 90) ** 2 + (y - 140) ** 2 < 96),
+  )
+  assert.deepEqual(
+    bar.notes.map((n) => [n.t, n.d]),
+    [[0, 2]],
+  )
+})
+test('另一手夹在错位全音符之间，三个附点全音符仍同时延长六拍', () => {
+  const notes = [
+    [100, 220],
+    [101, 60],
+    [128, 200],
+    [128, 230],
+  ].map(([x, y], m) => ({ x, y, m: 60 + m, t: 0, d: 1, headW: y > 150 ? 30 : 21 }))
+  const bar: Bar = { x: 0, y: 0, w: 300, h: 300, row: 0, beats: 6, notes }
+  timeBar(bar, 20, 150, (x, y) => Number((x - 150) ** 2 + (y - 230) ** 2 <= 9))
+  assert.deepEqual(
+    bar.notes.filter((n) => n.y > 150).map((n) => [n.t, n.d]),
+    [
+      [0, 6],
+      [0, 6],
+      [0, 6],
+    ],
+  )
+})
+
+test('相邻同音全音符没有错位二度时各自起奏', () => {
+  const notes = [100, 134].map((x) => ({ x, y: 160, m: 60, t: 0, d: 4, headW: 30 }))
+  const bar: Bar = { x: 0, y: 0, w: 300, h: 300, row: 0, beats: 8, notes }
+  timeBar(bar, 20, 100, () => 0)
+  assert.deepEqual(
+    bar.notes.map((n) => n.t),
+    [0, 4],
+  )
+})
+
+test('上下声部在同一符干轴相接时，同步起奏并保留各声部时值', () => {
+  const notes = [
+    [90, 120],
+    [112, 130],
+    [112, 170],
+  ].map(([x, y], i) => ({ x, y, m: 70 - i, t: 0, d: 1 }))
+  const bar: Bar = { x: 0, y: 0, w: 240, h: 300, row: 0, beats: 4, notes }
+  timeBar(bar, 20, 200, (x, y) =>
+    Number((Math.abs(x - 101) < 2 && y >= 50 && y <= 220) || (x - 90) ** 2 + (y - 120) ** 2 < 90),
+  )
+  assert.equal(timeline([{ bars: [bar] }]).attacks.length, 1)
+  assert.deepEqual(
+    bar.notes.map((n) => n.d),
+    [1, 2, 2],
+  )
+})

@@ -5,6 +5,21 @@ type Pixel = (x: number, y: number) => number
 // Look for two narrow uprights and two substantial cross strokes. A grace
 // note's slashed flag can cross its stem but lacks the second upright.
 export function accidental(x: number, y: number, d: number, left: number, pixel: Pixel) {
+  // Double sharp: four solid corners joined by a narrow diagonal cross.
+  // Sample off the centre line so that a staff rule cannot fill the gaps.
+  for (let i = Math.max(Math.ceil(left + 0.45 * d), Math.round(x - 1.65 * d)); i <= x - 0.93 * d; i++) {
+    const ink = (u: number, v: number) => pixel(i + u * d, y + v * d)
+    if (!ink(0, 0) || !ink(-0.29, -0.29) || !ink(0.29, 0.29)) continue
+    if (
+      [-1, 1].every(
+        (v) =>
+          !ink(0, 0.33 * v) &&
+          !ink(0, 0.66 * v) &&
+          [-1, 1].every((u) => ink(u * 0.29, v * 0.29) && ink(u * 0.21, v * 0.22) && ink(u * 0.12, v * 0.11)),
+      )
+    )
+      return 2
+  }
   const lines: { x: number; top: number; bottom: number }[] = []
   const lo = Math.max(Math.ceil(left + 0.16 * d), Math.round(x - 2.25 * d))
   for (let i = lo; i <= x - 0.64 * d; i++) {

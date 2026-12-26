@@ -1,7 +1,10 @@
+import { markArpeggios } from './arpeggio.ts'
+import { markTies } from './ties.ts'
+import { clefChanges } from './clefs.ts'
 import { applyAccidentals } from './accidentals.ts'
 import { wholeHeads } from './wholeHeads.ts'
 import { timeBar } from './rhythm.ts'
-import { readMeter, readTempo } from './meter.ts'
+import { readMeter, tempoMark } from './meter.ts'
 import type { Bar, Note } from './model.ts'
 export type Shape = { x: number; y: number; w: number; h: number }
 type Staff = { x: number; end: number; y: number; d: number }
@@ -90,7 +93,8 @@ function midi(step: number, key: number) {
 }
 function binary(data: Uint8ClampedArray, w: number, h: number) {
   const ink = new Uint8Array(w * h)
-  for (let i = 0; i < ink.length; i++) ink[i] = Number(data[i * 4 + 1] < 196 && data[i * 4 + 3] > 128)
+  for (let i = 0; i < ink.length; i++)
+    ink[i] = Number(data[i * 4 + 1] < 196 && data[i * 4] - data[i * 4 + 1] < 110 && data[i * 4 + 3] > 128)
   return ink
 }
 
@@ -128,7 +132,6 @@ function repeatDots(
 
 // Decode both new imports and the original positions saved by older versions.
 function setTiming(
-  data: Uint8ClampedArray,
   ink: Uint8Array,
   w: number,
   h: number,
@@ -149,20 +152,51 @@ function setTiming(
   if (left || right) bar.repeat = left && right ? 'BOTH' : left ? 'LEFT' : 'RIGHT'
   timeBar(bar, a.d, (a.y + 4 * a.d + b.y) / 2, pixel)
   applyAccidentals(bar, a.d, pixel, written)
-  // Some engraved PDFs use grey heads for tie continuations. Require a
-  // darker preceding head of the same pitch ending at this exact onset.
-  for (const n of bar.notes) {
-    if (n.changed || n.added) continue
-    delete n.tie
-    if (!n.t) continue
-    const shade = (x: number, y: number) => data[(Math.round(y) * w + Math.round(x)) * 4 + 1]
-    const grey = (note: Note) =>
+  markArpeggios(bar, a.d, (a.y + 4 * a.d + b.y) / 2, pixel)
+}
+
+// Grey hollow continuations have white centres and can be crossed by
+// black ledger lines. Inspect the two thick arcs away from the centre.
+function greyRim(data: Uint8ClampedArray, w: number, x: number, y: number, d: number) {
+  let hits = 0
+  for (const side of [-1, 1])
+    for (const u of [-0.1, 0, 0.1, 0.2, 0.3]) {
+      const v = data[(Math.round(y + side * 0.36 * d) * w + Math.round(x - side * u * d)) * 4 + 1]
+      if (v > 50 && v < 180) hits++
+    }
+  return hits >= 7
+}
+
+function finishTies(
+  bars: Bar[],
+  staffs: Staff[],
+  data: Uint8ClampedArray,
+  w: number,
+  pixel: (x: number, y: number) => number,
+) {
+  markTies(
+    bars,
+    staffs.filter((_, i) => i % 2 === 0).map((s) => s.d),
+    pixel,
+    (note, d) =>
+      greyRim(data, w, note.x, note.y, d) ||
       [-0.15, 0.15].every((v) => {
-        const value = shade(note.x, note.y + v * a.d)
+        const value = data[(Math.round(note.y + v * d) * w + Math.round(note.x)) * 4 + 1]
         return value > 50 && value < 190
-      })
-    if (grey(n) && bar.notes.some((p) => p.m === n.m && p.t + p.d === n.t && !grey(p))) n.tie = true
-  }
+      }),
+  )
+}
+
+function outsideTempo(n: Note, tempo: ReturnType<typeof tempoMark>) {
+  return (
+    !tempo ||
+    n.changed ||
+    n.added ||
+    n.x < tempo.left ||
+    n.x > tempo.right ||
+    n.y < tempo.top ||
+    n.y > tempo.bottom
+  )
 }
 
 export function retimePage(data: Uint8ClampedArray, w: number, h: number, bars: Bar[], initialBeats: number) {
@@ -172,18 +206,27 @@ export function retimePage(data: Uint8ClampedArray, w: number, h: number, bars: 
     throw Error('谱行无法对齐')
   let beats = initialBeats
   const tools = symbols(data, ink, w)
+  const tempo = tempoMark(ink, w, h, staffs[0])
   const readers = new Map<number, ReturnType<typeof pitchReader>>()
   const updated = bars.map((old) => {
-    const bar = { ...old, beats, notes: old.notes.map((n) => ({ ...n })).sort((a, b) => a.x - b.x) }
+    const bar = {
+      ...old,
+      beats,
+      notes: old.notes
+        .filter((n) => outsideTempo(n, tempo))
+        .map((n) => ({ ...n }))
+        .sort((a, b) => a.x - b.x),
+    }
     const a = staffs[2 * bar.row],
       b = staffs[2 * bar.row + 1]
     if (!a || !b || Math.abs(a.y - 2 * a.d - bar.y) > a.d) throw Error('谱行位置已改变')
     if (!readers.has(bar.row)) readers.set(bar.row, pitchReader(a, b, tools))
-    setTiming(data, ink, w, h, a, b, bar, readers.get(bar.row)!)
+    setTiming(ink, w, h, a, b, bar, readers.get(bar.row)!)
     beats = bar.beats
     return bar
   })
-  return { bars: updated, tempo: readTempo(ink, w, h, staffs[0]) }
+  finishTies(updated, staffs, data, w, tools.black)
+  return { bars: updated, tempo: tempo?.bpm }
 }
 export function readPage(
   data: Uint8ClampedArray,
@@ -206,6 +249,7 @@ export function readPage(
   const bars: Bar[] = []
   const keys: number[] = []
   if (staffs.length % 2 !== 0) return { bars, keys, staffs, vectorHeads: 0, tempo: undefined }
+  const tempo = staffs.length ? tempoMark(ink, w, h, staffs[0]) : undefined
   let vectorHeads = 0
   const tools = symbols(data, ink, w)
   const { black, stems, signature } = tools
@@ -220,7 +264,7 @@ export function readPage(
     if (Math.abs(b.d - d) > d * 0.13 || b.y - a.y > 26 * d || Math.abs(a.x - b.x) > d * 3)
       return { bars: [], keys, staffs, vectorHeads, tempo: undefined }
 
-    const { count: key, right } = signature(a)
+    const { count: key, right } = signature(a, !tools.treble(a, false))
     keys.push(key)
     const left = Math.round(a.x + right * d),
       end = Math.round(a.end)
@@ -260,6 +304,7 @@ export function readPage(
         })
       }
       const pending: Note[] = []
+      const crowded: { note: Note; score: number }[] = []
       for (let k = -10; k <= 18; k++) {
         const y = s.y + (k * s.d) / 2
         if (lower ? y < mid : y >= mid) continue
@@ -289,18 +334,59 @@ export function readPage(
             outside += black(x + d * u * 1.32, y + d * v * 1.32)
           }
 
+          // Neighbouring heads and ledger lines darken the outer ring.
+          // Require an open diagonal and both rims before discounting it.
+          const openRim =
+            rim >= 14 &&
+            outside <= 10 &&
+            !black(x - 0.2 * d, y + 0.14 * d) &&
+            !black(x + 0.2 * d, y - 0.14 * d) &&
+            black(x, y - 0.38 * d) &&
+            black(x, y + 0.38 * d)
+          const greyHead =
+            rim >= 13 &&
+            outside <= 11 &&
+            greyRim(data, w, x, y, d) &&
+            (!black(x - 0.2 * d, y + 0.15 * d) || !black(x + 0.2 * d, y - 0.15 * d))
           const hollow =
-            rim >= 12 &&
-            outside <= 6 &&
-            (!black(x - 0.14 * d, y + 0.1 * d) || !black(x + 0.14 * d, y - 0.1 * d))
+            greyHead ||
+            openRim ||
+            (rim >= 12 &&
+              outside <= 6 &&
+              (!black(x - 0.14 * d, y + 0.1 * d) || !black(x + 0.14 * d, y - 0.1 * d)))
+          // A ledger and two touching heads can fill most of the outer
+          // ring. Keep solid candidates for a second pass on shared stems.
+          if (!hollow && inside === 16 && rim >= 14 && outside >= 9 && outside <= 12) {
+            crowded.push({
+              score: rim * 2 - outside,
+              note: {
+                x,
+                y,
+                m: written({ x, y }, key).pitch,
+                t: 0,
+                d: 1,
+                headW: d * 1.08,
+                headH: d * 0.94,
+              },
+            })
+          }
           if (!hollow && (inside < 13 || outside > 9)) continue
-          const score = (hollow ? rim : inside) * 2 - outside + (vector ? 10 : 0)
-          if (score < 24) continue
+          const score =
+            (hollow ? rim : inside) * 2 - (openRim ? Math.min(outside, 4) : outside) + (vector ? 10 : 0)
+          if (score < 24 && !greyHead) continue
           candidates.push({ x: vector ? vector.x + vector.w / 2 : x, score, vector: !!vector })
         }
         for (const c of candidates.sort((u, v) => v.score - u.score)) {
           const x = c.x
           if (notes.some((n) => Math.abs(n.x - x) < 0.8 * d && Math.abs(n.y - y) < 0.74 * d)) continue
+          // The two terminals of an italic forte are joined by a
+          // sloping stroke, unlike the vertical stem of a real head.
+          if (
+            (k <= -3 || k >= 11) &&
+            !ledgers(x, y, s, k < 0 ? -1 : 1, black) &&
+            forteTerminal(x, y, d, black)
+          )
+            continue
           let displaced = false
           if (!c.vector) {
             const up = stems(x + 0.32 * d, x + 0.67 * d, y - 1.74 * d, y - 0.23 * d, 0.88)
@@ -336,6 +422,33 @@ export function readPage(
           })
         }
       }
+      // Grow a stack one staff space at a time from either end. Several
+      // consecutive heads can be obscured, so a displaced second alone
+      // cannot be the only anchor. Never bridge a gap in the stem.
+      const candidates = crowded.sort((a, b) => b.score - a.score)
+      let grew = true
+      while (grew) {
+        grew = false
+        for (const { note: n } of candidates) {
+          if (notes.some((o) => Math.abs(o.x - n.x) < 0.8 * d && Math.abs(o.y - n.y) < 0.74 * d)) continue
+          const anchor = notes.find(
+            (o) => Math.abs(o.x - n.x) < 0.2 * d && Math.abs(Math.abs(o.y - n.y) - d) < 0.16 * d,
+          )
+          if (!anchor) continue
+          for (const dir of [-1, 1]) {
+            const x = anchor.x - dir * d * 0.56
+            const start = dir === 1 ? Math.min(n.y, anchor.y) : Math.max(n.y, anchor.y)
+            const tip = start + dir * d * 2.3
+            if (!stems(x - 0.13 * d, x + 0.13 * d, Math.min(start, tip), Math.max(start, tip), 0.96).length)
+              continue
+            // The outer edge of the head must not be part of a solid beam.
+            if ([-0.18, 0.18].every((v) => black(anchor.x + dir * 0.82 * d, n.y + v * d))) continue
+            notes.push({ ...n, x: anchor.x })
+            grew = true
+            break
+          }
+        }
+      }
       // Up-stem seconds are scanned before the normal head below them.
       for (const n of pending) {
         if (notes.some((o) => Math.abs(o.x - n.x) < 0.8 * d && Math.abs(o.y - n.y) < 0.74 * d)) continue
@@ -353,21 +466,24 @@ export function readPage(
       const x = cuts[i - 1],
         width = cuts[i] - x
       if (width < d * 1.25) continue
-      const group = notes.filter((n) => n.x >= x && n.x < cuts[i]).sort((a, b) => a.x - b.x)
+      const group = notes
+        .filter((n) => n.x >= x && n.x < cuts[i] && outsideTempo(n, tempo))
+        .sort((a, b) => a.x - b.x)
       const bar = { row: r / 2, x, y: a.y - 2 * d, w: width, h: b.y - a.y + 8 * d, beats, notes: group }
-      setTiming(data, ink, w, h, a, b, bar, written)
+      setTiming(ink, w, h, a, b, bar, written)
       beats = bar.beats
       if (!bar.notes.length && width < 6 * d && cuts.length > 2) continue
       bars.push(bar)
     }
   }
+  finishTies(bars, staffs, data, w, black)
   if (!bars.some((bar) => bar.notes.length)) bars.length = 0
   return {
     bars,
     keys,
     staffs,
     vectorHeads,
-    tempo: staffs.length ? readTempo(ink, w, h, staffs[0]) : undefined,
+    tempo: tempo?.bpm,
   }
 }
 
@@ -382,7 +498,7 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
       return n >= (b - a + 1) * ratio
     })
   }
-  function signature(s: Staff) {
+  function signature(s: Staff, bass = false) {
     const { x, y, d } = s
     const peak = (u: number, v: number, height: number, range: number) =>
       stems(
@@ -395,7 +511,7 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
     let count = 0,
       right = 3.9
     for (const v of [0, 1.5, -0.5, 1, 2.5, 0.5, 2]) {
-      const pair = peak(4.9 + count, v, 2.55, 0.44)
+      const pair = peak(4.9 + count, v + (bass ? 1 : 0), 2.55, 0.44)
       if (pair.length < 2 || pair.at(-1)! - pair[0] < d * 0.2) break
       right = (pair.at(-1)! - x) / d + 0.55
       count++
@@ -464,15 +580,50 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
   return { black, stems, signature, treble, octave }
 }
 
+function forteTerminal(x: number, y: number, d: number, black: (x: number, y: number) => number) {
+  for (const dir of [1, -1]) {
+    for (const start of [0.32, 0.42, 0.52, 0.62]) {
+      for (const slope of [0.25, 0.35, 0.45]) {
+        const ink = (u: number, v: number) => black(x - dir * u * d, y + dir * v * d)
+        if (![0.45, 0.7, 0.95, 1.2, 1.45].every((v) => ink(start + slope * (v - 0.45), v))) continue
+        if (!ink(start, 1.45) && !ink(start + slope, 0.6) && ink(start + 0.1, 0.8)) return true
+      }
+    }
+  }
+  return false
+}
+
+// Ledger lines extend beyond both sides of the head. In the gap
+// between staves they identify the parent staff even across the midpoint.
+function ledgers(x: number, y: number, s: Staff, dir: number, black: (x: number, y: number) => number) {
+  const edge = s.y + (dir === 1 ? 4 * s.d : 0)
+  let count = 0
+  for (let k = 1; k <= Math.min(6, ((y - edge) * dir) / s.d + 0.18); k++) {
+    const cy = edge + dir * k * s.d
+    const line = [-0.1, -0.05, 0, 0.05, 0.1].some((v) =>
+      [-0.72, -0.35, 0, 0.35, 0.72].every((u) => black(x + u * s.d, cy + v * s.d)),
+    )
+    if (line) count++
+  }
+  return count
+}
+
 function pitchReader(a: Staff, b: Staff, tools: ReturnType<typeof symbols>) {
   const high = [tools.treble(a, false), tools.treble(b, true)]
+  const changes = [a, b].map((s) => clefChanges(s, tools.black))
   const oct = tools.octave(a)
   const mid = (a.y + 4 * a.d + b.y) / 2
   return (n: Pick<Note, 'x' | 'y'>, key = 0) => {
-    const staff = n.y >= mid ? 1 : 0
+    let staff = n.y >= mid ? 1 : 0
+    if (n.y > a.y + 5 * a.d && n.y < b.y - b.d) {
+      const upper = ledgers(n.x, n.y, a, 1, tools.black),
+        lower = ledgers(n.x, n.y, b, -1, tools.black)
+      if (Math.max(upper, lower) >= 2 && upper !== lower) staff = lower > upper ? 1 : 0
+    }
     const s = staff ? b : a
     const k = Math.round((2 * (n.y - s.y)) / s.d)
-    const step = (high[staff] ? 10 : -2) - k
+    const clef = changes[staff].findLast((c) => c.x < n.x)?.high ?? high[staff]
+    const step = (clef ? 10 : -2) - k
     const octave = !staff && n.x >= oct.start && n.x < oct.stop ? 12 : 0
     const natural = midi(step, 0)
     return { staff, natural, octave, pitch: (key ? midi(step, key) : natural) + octave }

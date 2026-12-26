@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readMeter, readTempo } from '../src/meter.ts'
+import { readMeter, readTempo, tempoMark } from '../src/meter.ts'
 
 // Synthetic type, independent of installed music fonts and personal PDFs.
 const type: Record<string, string> = {
@@ -80,5 +80,12 @@ test('速度只从带有音符和等号的谱头读取', () => {
     box(55, 85, 15, 13)
     box(68, 35, 2, 57)
     assert.equal(readTempo(ink, w, h, upper), bpm)
+    const bounds = tempoMark(ink, w, h, upper)!
+    assert.ok(
+      bounds.left < 60 &&
+        bounds.right >= 125 + String(bpm).length * 23 - 3 &&
+        bounds.top < 85 &&
+        bounds.bottom > 85,
+    )
   }
 })
