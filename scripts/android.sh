@@ -36,7 +36,7 @@ if [ ! -e "$tools/test-key.p12" ]; then
 fi
 version=$(node -p "require('./package.json').version")
 grep -Fq "android:versionName=\"$version\"" android/AndroidManifest.xml
-apk="$out/Folio-$version.apk"
+apk="$out/ScoreFlow-$version.apk"
 "$sdk/apksigner" sign --ks "$tools/test-key.p12" --ks-pass "file:$tools/key.pass" \
   --ks-key-alias folio --v4-signing-enabled false --out "$apk" "$work/aligned.apk"
 "$sdk/apksigner" verify --verbose --print-certs "$apk"
