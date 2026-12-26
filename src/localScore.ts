@@ -304,7 +304,7 @@ export function readPage(
         })
       }
       const pending: Note[] = []
-      const crowded: Note[] = []
+      const crowded: { note: Note; score: number }[] = []
       for (let k = -10; k <= 18; k++) {
         const y = s.y + (k * s.d) / 2
         if (lower ? y < mid : y >= mid) continue
@@ -358,13 +358,16 @@ export function readPage(
           // ring. Keep solid candidates for a second pass on shared stems.
           if (!hollow && inside === 16 && rim >= 14 && outside >= 9 && outside <= 12) {
             crowded.push({
-              x,
-              y,
-              m: written({ x, y }, key).pitch,
-              t: 0,
-              d: 1,
-              headW: d * 1.08,
-              headH: d * 0.94,
+              score: rim * 2 - outside,
+              note: {
+                x,
+                y,
+                m: written({ x, y }, key).pitch,
+                t: 0,
+                d: 1,
+                headW: d * 1.08,
+                headH: d * 0.94,
+              },
             })
           }
           if (!hollow && (inside < 13 || outside > 9)) continue
@@ -419,25 +422,32 @@ export function readPage(
           })
         }
       }
-      for (const n of crowded) {
-        if (notes.some((o) => Math.abs(o.x - n.x) < 0.8 * d && Math.abs(o.y - n.y) < 0.74 * d)) continue
-        const partner = notes
-          .concat(pending)
-          .find(
-            (o) =>
-              Math.abs(Math.abs(o.y - n.y) - 0.5 * d) < 0.15 * d &&
-              Math.abs(Math.abs(o.x - n.x) - 1.14 * d) < 0.2 * d,
+      // Grow a stack one staff space at a time from either end. Several
+      // consecutive heads can be obscured, so a displaced second alone
+      // cannot be the only anchor. Never bridge a gap in the stem.
+      const candidates = crowded.sort((a, b) => b.score - a.score)
+      let grew = true
+      while (grew) {
+        grew = false
+        for (const { note: n } of candidates) {
+          if (notes.some((o) => Math.abs(o.x - n.x) < 0.8 * d && Math.abs(o.y - n.y) < 0.74 * d)) continue
+          const anchor = notes.find(
+            (o) => Math.abs(o.x - n.x) < 0.2 * d && Math.abs(Math.abs(o.y - n.y) - d) < 0.16 * d,
           )
-        if (!partner) continue
-        const axis = (n.x + partner.x) / 2
-        const dir = Math.sign(n.x - partner.x)
-        const anchor = notes.find(
-          (o) => Math.abs(o.x - n.x) < 0.2 * d && (o.y - n.y) * dir > 0.8 * d && (o.y - n.y) * dir < 4 * d,
-        )
-        if (!anchor) continue
-        const tip = anchor.y + dir * d * 1.45
-        if (stems(axis - 0.12 * d, axis + 0.12 * d, Math.min(tip, n.y), Math.max(tip, n.y), 0.96).length)
-          notes.push(n)
+          if (!anchor) continue
+          for (const dir of [-1, 1]) {
+            const x = anchor.x - dir * d * 0.56
+            const start = dir === 1 ? Math.min(n.y, anchor.y) : Math.max(n.y, anchor.y)
+            const tip = start + dir * d * 2.3
+            if (!stems(x - 0.13 * d, x + 0.13 * d, Math.min(start, tip), Math.max(start, tip), 0.96).length)
+              continue
+            // The outer edge of the head must not be part of a solid beam.
+            if ([-0.18, 0.18].every((v) => black(anchor.x + dir * 0.82 * d, n.y + v * d))) continue
+            notes.push({ ...n, x: anchor.x })
+            grew = true
+            break
+          }
+        }
       }
       // Up-stem seconds are scanned before the normal head below them.
       for (const n of pending) {
