@@ -22,6 +22,8 @@ for (const file of process.argv.slice(2)) {
         w,
         h,
         paths,
+        4,
+        page === 1,
       )
       const notes = bars.flatMap((b) => b.notes)
       if (

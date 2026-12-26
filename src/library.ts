@@ -115,10 +115,10 @@ export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
         page.local === 'image' &&
         !page.bars.some((b) => b.notes.some((n) => n.changed || n.added || n.mute))
       ) {
-        const result = readPage(data, w, h, [], initialBeats)
+        const result = readPage(data, w, h, [], initialBeats, index === 0)
         if (result.bars.length === page.bars.length) return result
       }
-      return retimePage(data, w, h, page.bars, initialBeats)
+      return retimePage(data, w, h, page.bars, initialBeats, index === 0)
     } finally {
       c.width = 0
     }
@@ -128,16 +128,16 @@ export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
     updated,
     async (page, beats, i) => {
       progress('正在检查第 ' + (i + 1) + ' 页')
-      return scanImage(page, beats)
+      return scanImage(page, beats, i === 0)
     },
     retime,
   )
 }
-function scan(c: HTMLCanvasElement, paths: Shape[] = [], initialBeats = 4) {
+function scan(c: HTMLCanvasElement, paths: Shape[] = [], initialBeats = 4, firstPage = true) {
   const { width: w, height: h } = c
   const pixels = c.getContext('2d')!.getImageData(0, 0, w, h).data
-  let result = readPage(pixels, w, h, paths, initialBeats)
-  if (!result.bars.length && paths.length) result = readPage(pixels, w, h, [], initialBeats)
+  let result = readPage(pixels, w, h, paths, initialBeats, firstPage)
+  if (!result.bars.length && paths.length) result = readPage(pixels, w, h, [], initialBeats, firstPage)
   const { bars, vectorHeads, tempo } = result
   return {
     bars,
@@ -162,7 +162,7 @@ export async function importScore(
     bpm = 80
   let pages: Page[] = []
   function scanNext(c: HTMLCanvasElement, paths: Shape[] = []) {
-    const { tempo, ...notes } = scan(c, paths, pages.at(-1)?.bars.at(-1)?.beats ?? 4)
+    const { tempo, ...notes } = scan(c, paths, pages.at(-1)?.bars.at(-1)?.beats ?? 4, !pages.length)
     if (!pages.length && tempo) bpm = tempo
     return notes
   }
@@ -288,18 +288,18 @@ export async function importScore(
     source: file,
   }
 }
-export async function scanImage(p: Page, initialBeats: number) {
+export async function scanImage(p: Page, initialBeats: number, firstPage = true) {
   const c = paper(p.w, p.h)
   try {
     await drawImage(p.image, c)
-    const { bars } = scan(c, [], initialBeats)
+    const { bars } = scan(c, [], initialBeats, firstPage)
     return bars
   } finally {
     c.width = 0
   }
 }
-export async function recognizePage(p: Page, initialBeats = 4) {
-  if (import.meta.env.MODE === 'tablet') return scanImage(p, initialBeats)
+export async function recognizePage(p: Page, initialBeats = 4, firstPage = true) {
+  if (import.meta.env.MODE === 'tablet') return scanImage(p, initialBeats, firstPage)
   const res = await fetch('/api/recognize', {
     method: 'POST',
     headers: { 'Content-Type': 'image/png', 'X-Folio': 'page' },

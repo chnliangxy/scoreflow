@@ -328,7 +328,7 @@ export function Reader({ initial, close }: Input) {
       for (const { p, i } of pending) {
         setBusy('正在识谱 ' + (i + 1) + ' / ' + count)
         try {
-          const bars = await recognizePage(p, updatedPages[i - 1]?.bars.at(-1)?.beats ?? 4)
+          const bars = await recognizePage(p, updatedPages[i - 1]?.bars.at(-1)?.beats ?? 4, i === 0)
           if (!live.current) return
           if (!bars.length) {
             failed++

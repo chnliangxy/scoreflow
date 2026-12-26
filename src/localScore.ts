@@ -4,7 +4,7 @@ import { markTies } from './ties.ts'
 import { clefChanges } from './clefs.ts'
 import { applyAccidentals } from './accidentals.ts'
 import { wholeHeads, stackedWholes } from './wholeHeads.ts'
-import { timeBar } from './rhythm.ts'
+import { timeBar, fitPickup } from './rhythm.ts'
 import { readMeter, tempoMark } from './meter.ts'
 import type { Bar, Note } from './model.ts'
 export type Shape = { x: number; y: number; w: number; h: number }
@@ -223,7 +223,14 @@ function outsideTempo(n: Note, tempo: ReturnType<typeof tempoMark>) {
   )
 }
 
-export function retimePage(data: Uint8ClampedArray, w: number, h: number, bars: Bar[], initialBeats: number) {
+export function retimePage(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  bars: Bar[],
+  initialBeats: number,
+  firstPage = true,
+) {
   const ink = binary(data, w, h)
   const staffs = staffRows(data, w, h, [])
   if (!staffs.length || staffs.length % 2 !== 0 || bars.at(-1)?.row !== staffs.length / 2 - 1)
@@ -290,6 +297,7 @@ export function retimePage(data: Uint8ClampedArray, w: number, h: number, bars: 
     beats = bar.beats
     return bar
   })
+  if (firstPage && updated.length > 1) fitPickup(updated, staffs[0].y, staffs[1].y, staffs[0].d, tools.black)
   finishTies(updated, staffs, data, w, tools.black)
   return { bars: updated, tempo: tempo?.bpm }
 }
@@ -299,6 +307,7 @@ export function readPage(
   h: number,
   paths: Shape[] = [],
   initialBeats = 4,
+  firstPage = true,
 ) {
   // Off-page PDF drawing commands must never become scan loop bounds.
   paths = paths.filter((p) => p.x >= 0 && p.y >= 0 && p.x + p.w <= w && p.y + p.h <= h)
@@ -545,6 +554,7 @@ export function readPage(
       bars.push(bar)
     }
   }
+  if (firstPage && bars.length > 1) fitPickup(bars, staffs[0].y, staffs[1].y, staffs[0].d, black)
   finishTies(bars, staffs, data, w, black)
   if (!bars.some((bar) => bar.notes.length)) bars.length = 0
   return {
