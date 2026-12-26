@@ -1,3 +1,5 @@
+import { InputDialog } from './InputDialog'
+import { listenMidi, type InputChoice, type MidiState } from './midi'
 import { NoteEditor } from './NoteEditor'
 import { editHit, reviseBar, suggestNote } from './noteEdit'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -87,7 +89,8 @@ export function Reader({ initial, close }: Input) {
   const stage = useRef<HTMLDivElement>(null)
   const live = useRef(true)
   const history = useRef<{ page: number; ink?: Ink[]; bars?: Bar[] }[]>([])
-  const micAccepted = useRef(false)
+  const [input, setInput] = useState<InputChoice>()
+  const [midiState, setMidiState] = useState<MidiState>({ keys: [], velocity: 0, pedal: false })
   const micSession = useRef<ReturnType<typeof listen> | null>(null)
   const micLevel = useRef<HTMLMeterElement>(null)
   const [heard, setHeard] = useState('')
@@ -239,11 +242,7 @@ export function Reader({ initial, close }: Input) {
       return
     }
     resetUI()
-    if (!micAccepted.current) {
-      panelTo('mic')
-      return
-    }
-    startRun('mic')
+    panelTo('mic')
   }
   function tools() {
     if (panel === 'tools' || tool) {
@@ -385,6 +384,7 @@ export function Reader({ initial, close }: Input) {
     const hide = (event: Event) => {
       if (document.hidden || event.type === 'folio-background') {
         stop()
+        panelTo((p) => (p === 'mic' ? '' : p))
         void store(latest.current)
       }
     }
@@ -444,6 +444,29 @@ export function Reader({ initial, close }: Input) {
     setSilent(false)
     setMatched(false)
     setHeard('')
+    if (input) {
+      setMidiState({ keys: [], velocity: 0, pedal: false })
+      const session = listenMidi(
+        input,
+        attacks,
+        beat,
+        (ev) => {
+          setMatched(true)
+          move({ page: ev.entry.page, beat: ev.at })
+        },
+        () => ready(true),
+        (err) => {
+          stop()
+          msg(err)
+        },
+        setMidiState,
+      )
+      micSession.current = session
+      return () => {
+        micSession.current = null
+        session.stop()
+      }
+    }
     let zeroSince = 0
     let noSignal = false
     let clearHeard: number | undefined
@@ -481,7 +504,7 @@ export function Reader({ initial, close }: Input) {
       micSession.current = null
       session.stop()
     }
-  }, [mode, playing ? s.bpm : 0, score])
+  }, [mode, playing ? s.bpm : 0, score, input])
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
@@ -562,19 +585,35 @@ export function Reader({ initial, close }: Input) {
     <button
       className={'mic' + (listening ? ' listening' : '')}
       aria-pressed={listening}
-      title={listening ? '关闭听音翻谱' : '开启听音翻谱'}
-      aria-label={listening ? '关闭听音翻谱' : '开启听音翻谱'}
+      title={listening ? '停止跟谱' : '麦克风或 MIDI 跟谱'}
+      aria-label={listening ? '停止跟谱' : '麦克风或 MIDI 跟谱'}
       disabled={!!busy}
       onClick={mic}
     >
-      {listening ? <AudioLines /> : <Mic />}
+      {input ? <Piano /> : listening ? <AudioLines /> : <Mic />}
     </button>
   )
   const followStatus = listening && (
     <div className="followPosition" aria-label="听音位置">
       <span>{position}</span>
-      {micReady && <meter ref={micLevel} min="-72" max="0" value="-72" aria-label="麦克风输入电平" />}
-      <small>{!micReady ? '连接中' : silent ? '未收到声音' : heard ? '听到 ' + heard : '等待琴声'}</small>
+      {!input && micReady && (
+        <meter ref={micLevel} min="-72" max="0" value="-72" aria-label="麦克风输入电平" />
+      )}
+      <small>
+        {!micReady
+          ? '连接中'
+          : input
+            ? 'MIDI · ' +
+              (midiState.keys.length
+                ? midiState.keys.map(nameOf).join(' ') + ' · 力度 ' + midiState.velocity
+                : '等待按键') +
+              (midiState.pedal ? ' · 延音' : '')
+            : silent
+              ? '未收到声音'
+              : heard
+                ? '听到 ' + heard
+                : '等待琴声'}
+      </small>
     </div>
   )
   return (
@@ -813,7 +852,10 @@ export function Reader({ initial, close }: Input) {
         )}
       </div>
       {!single && !pure && keyboard && !tool && hasNotes && (
-        <PianoKeyboard pitches={listening && !matched && !picked ? [] : pitches} selected={picked?.m} />
+        <PianoKeyboard
+          pitches={listening && input ? midiState.keys : listening && !matched && !picked ? [] : pitches}
+          selected={picked?.m}
+        />
       )}
       {panel === 'tools' && (
         <div className="popover palette">
@@ -956,37 +998,15 @@ export function Reader({ initial, close }: Input) {
         </div>
       )}
       {panel === 'mic' && (
-        <div className="mask">
-          <section className="dialog">
-            <h3>
-              听音翻谱{' '}
-              <button onClick={resetUI}>
-                <X />
-              </button>
-            </h3>
-            <p>
-              从选中的音符或当前小节开始弹奏。麦克风在本机分析琴声，匹配到演奏位置后
-              {single ? '分段移动谱面，左半屏显示弹奏位置，右半屏留作预读' : '高亮并翻页'}
-              。不会保存或上传录音。
-            </p>
-            <p>
-              听音时，点音符精确定位，点小节内空白处从小节开头继续。
-              {single
-                ? '左右滑动可切换到其他小节，松手后从屏幕中间附近的音符继续听音。'
-                : '左右滑动可换页。切换净谱模式时，听音会继续。'}
-            </p>
-            <button
-              className="primary"
-              onClick={() => {
-                micAccepted.current = true
-                mic()
-              }}
-            >
-              <Mic />
-              开始听音
-            </button>
-          </section>
-        </div>
+        <InputDialog
+          last={input}
+          close={resetUI}
+          start={(choice) => {
+            setInput(choice)
+            panelTo('')
+            startRun('mic')
+          }}
+        />
       )}
       {panel === 'text' && (
         <div className="mask">

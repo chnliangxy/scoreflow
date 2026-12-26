@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private static final String INDEX = "https://" + HOST + "/index.html";
     private WebView web;
     private PianoMic mic;
+    private PianoMidi midi;
     private ValueCallback<Uri[]> openCallback;
     private byte[] pdf;
     private boolean readerFullscreen;
@@ -83,6 +84,8 @@ public final class MainActivity extends Activity {
             }
         });
         web.addJavascriptInterface(new FolioFiles(), "FolioFiles");
+        midi = new PianoMidi(this, web, INDEX);
+        web.addJavascriptInterface(midi, "FolioMidi");
         mic = new PianoMic(this, web, INDEX);
         web.addJavascriptInterface(mic, "FolioMic");
         web.loadUrl(INDEX);
@@ -102,6 +105,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == PianoMidi.REQUEST) midi.permissionResult(results);
         if (code == PianoMic.REQUEST) mic.permissionResult();
     }
 
@@ -204,6 +208,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (readerFullscreen) applyReaderFullscreen();
+        midi.resume();
         mic.resume();
     }
     @Override protected void onPause() {
@@ -211,6 +216,7 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
     @Override protected void onStop() {
+        midi.background();
         mic.background();
         web.evaluateJavascript("window.dispatchEvent(new Event('folio-background'))", null);
         web.onPause();
@@ -221,6 +227,7 @@ public final class MainActivity extends Activity {
         web.onResume();
     }
     @Override protected void onDestroy() {
+        midi.destroy();
         mic.destroy();
         if (openCallback != null) openCallback.onReceiveValue(null);
         web.destroy();
