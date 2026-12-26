@@ -80,25 +80,28 @@ export function timeline(pages: Pick<Page, 'bars'>[]) {
       return { page, index, bar, signature }
     }),
   )
+  // A bass note can sustain through more than 24 accompaniment attacks.
+  // Preserve overlapping voices of the same pitch until their releases.
+  const voices = new Map<number, { n: Note; at: number }[]>()
   function add(i: number) {
     const entry = { ...original[i], number: i + 1, start: total }
     entries.push(entry)
     for (const note of [...entry.bar.notes].sort((a, b) => a.t - b.t)) {
       if (note.mute || note.t >= entry.bar.beats) continue
+      const at = total + note.t
+      const active = (voices.get(note.m) ?? []).filter((v) => v.at + v.n.d >= at - 0.02)
       if (note.tie) {
-        const last = attacks
-          .slice(-24)
-          .reverse()
-          .flatMap((a) => a.notes.map((n) => ({ n, at: a.at })))
-          .find(({ n, at }) => n.m === note.m && Math.abs(at + n.d - total - note.t) < 0.02)
+        const last = active.find((v) => v.at < at && Math.abs(v.at + v.n.d - at) < 0.02)
         if (last) {
-          last.n.d += note.d
+          last.n.d = at - last.at + note.d
           continue
         }
       }
-      const at = total + note.t
+      const n = { ...note }
+      active.unshift({ at, n })
+      voices.set(note.m, active)
       if (attacks.at(-1)?.at !== at) attacks.push({ at, notes: [], entry })
-      attacks.at(-1)!.notes.push({ ...note })
+      attacks.at(-1)!.notes.push(n)
     }
     total += entry.bar.beats
   }

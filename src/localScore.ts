@@ -191,23 +191,41 @@ function greyRim(data: Uint8ClampedArray, w: number, x: number, y: number, d: nu
   return hits >= 7
 }
 
+// A black staff line may cut through a grey hollow head. Sample the
+// whole oval, excluding white paper, to distinguish shading from edge antialiasing.
+function shadedHead(data: Uint8ClampedArray, w: number, { x, y }: Note, d: number) {
+  let grey = 0,
+    dark = 0
+  for (let i = -5; i <= 5; i++)
+    for (let j = -4; j <= 4; j++) {
+      const v = data[(Math.round(y + j * d * 0.1) * w + Math.round(x + i * d * 0.1)) * 4 + 1]
+      if (v < 55) dark++
+      else if (v < 185) grey++
+    }
+  return grey >= 17 && grey > dark * 1.15
+}
+
 function finishTies(
   bars: Bar[],
   staffs: Staff[],
   data: Uint8ClampedArray,
   w: number,
   pixel: (x: number, y: number) => number,
+  firstPage: boolean,
 ) {
+  const cache = new Map<Note, boolean>()
   markTies(
     bars,
     staffs.filter((_, i) => i % 2 === 0).map((s) => s.d),
     pixel,
-    (note, d) =>
-      greyRim(data, w, note.x, note.y, d) ||
-      [-0.15, 0.15].every((v) => {
-        const value = data[(Math.round(note.y + v * d) * w + Math.round(note.x)) * 4 + 1]
-        return value > 50 && value < 190
-      }),
+    (note, d) => {
+      const known = cache.get(note)
+      if (known !== undefined) return known
+      const grey = shadedHead(data, w, note, d)
+      cache.set(note, grey)
+      return grey
+    },
+    firstPage,
   )
 }
 
@@ -301,7 +319,7 @@ export function retimePage(
     return bar
   })
   if (firstPage && updated.length > 1) fitPickup(updated, staffs[0].y, staffs[1].y, staffs[0].d, tools.black)
-  finishTies(updated, staffs, data, w, tools.black)
+  finishTies(updated, staffs, data, w, tools.black, firstPage)
   return { bars: updated, tempo: tempo?.bpm }
 }
 export function readPage(
@@ -623,7 +641,7 @@ export function readPage(
     }
   }
   if (firstPage && bars.length > 1) fitPickup(bars, staffs[0].y, staffs[1].y, staffs[0].d, black)
-  finishTies(bars, staffs, data, w, black)
+  finishTies(bars, staffs, data, w, black, firstPage)
   if (!bars.some((bar) => bar.notes.length)) bars.length = 0
   return {
     bars,

@@ -1,6 +1,6 @@
 import { atBeat, timeline, type Page, type Sheet } from './model.ts'
 
-export const rhythmVersion = 12
+export const rhythmVersion = 13
 export const scanVersion = 4
 // The bundled guide has its own revisions. Do not rescan unrelated local PDFs.
 export const guideVersion = 5

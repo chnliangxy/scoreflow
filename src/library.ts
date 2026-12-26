@@ -1,3 +1,4 @@
+import { linkPageTies } from './ties'
 import { engrave } from './engrave'
 import { pdfPaths } from './pdfPaths'
 import { readPage, retimePage, type Shape } from './localScore'
@@ -103,7 +104,7 @@ export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
     if (preset) s = upgradeGuide(s, preset)
   }
   const retime = async (page: Page, initialBeats: number, index: number) => {
-    progress('正在更新音高和节奏 ' + (index + 1) + ' / ' + s.pages.length)
+    progress('正在按最新规则更新')
     const { w, h } = page
     const c = paper(w, h)
     try {
@@ -128,14 +129,21 @@ export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
     }
   }
   const updated = await upgradeRhythm(s, retime)
-  return recoverEmpty(
+  const result = await recoverEmpty(
     updated,
     async (page, beats, i) => {
-      progress('正在检查第 ' + (i + 1) + ' 页')
+      progress('正在按最新规则更新')
       return scanImage(page, beats, i === 0)
     },
     retime,
   )
+  if (result !== s)
+    for (const [i, page] of result.pages.entries()) {
+      const prev = result.pages[i - 1]
+      if (prev?.local && page.local && page !== s.pages[i] && prev !== s.pages[i - 1])
+        linkPageTies(prev.bars.at(-1), page.bars[0])
+    }
+  return result
 }
 function scan(c: HTMLCanvasElement, paths: Shape[] = [], initialBeats = 4, firstPage = true) {
   const { width: w, height: h } = c
@@ -182,6 +190,7 @@ export async function importScore(
       image: await asBlob(c),
     }
     await prepareLayout(page, !pages.length, c)
+    if (!preset) linkPageTies(pages.at(-1)?.bars.at(-1), page.bars[0])
     pages.push(page)
     if (pages.length === 1) cover = await coverFor(pages, c, total)
   }
