@@ -49,6 +49,7 @@ server.listen(0, address, async () => {
     if (!response.ok || !Buffer.from(await response.arrayBuffer()).equals(data)) throw Error('传输校验失败')
     const other = await fetch(new URL('/', url))
     if (other.status !== 404) throw Error('意外的访问范围')
+    console.log("手机下载链接", url)
     execFileSync('qrencode', ['-m', '4', '-s', '6', '-o', `output/android/install-${version}.png`, url])
     console.log('APK SHA-256', createHash('sha256').update(data).digest('hex'))
     console.log(

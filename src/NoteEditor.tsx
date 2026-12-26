@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react'
+import { engrave } from './engrave'
+import { placeNote, staffSpace } from './noteEdit'
+import { useRef, useLayoutEffect, useState, useEffect } from 'react'
 import { ChevronLeft, ChevronRight, Trash2, Volume2, X } from 'lucide-react'
-import { nameOf, type Bar, type Note, type Page } from './model'
+import { clamp, nameOf, type Bar, type Note, type Page } from './model'
 import { sound } from './audio'
 export function NoteEditor({
   page,
@@ -28,13 +30,36 @@ export function NoteEditor({
     [d, duration] = useState(String(note.d)),
     [mute, ignore] = useState(!!note.mute)
   const [error, fail] = useState('')
-  const [url, setUrl] = useState('')
+  const drag = useRef<{ y: number; m: number } | null>(null)
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [source, setSource] = useState<HTMLImageElement>()
   useEffect(() => {
-    const src = URL.createObjectURL(page.image)
-    setUrl(src)
-    return () => URL.revokeObjectURL(src)
+    const image = new Image()
+    image.onload = () => setSource(image)
+    image.src = URL.createObjectURL(page.image)
+    return () => {
+      image.onload = null
+      URL.revokeObjectURL(image.src)
+    }
   }, [page.image])
-  const unit = note.headW ?? page.w * 0.01
+  const unit = staffSpace(bar)
+  const draft = {
+    ...placeNote(bar, note, m, +t >= 0 && +t < bar.beats ? +t : note.t, +d > 0 ? +d : note.d),
+    mute,
+  }
+  useLayoutEffect(() => {
+    if (!source || !canvas.current) return
+    const c = canvas.current
+    const ctx = c.getContext('2d')!
+    const ox = Math.round(clamp(note.x, draft.x - 6 * unit, draft.x + 6 * unit) - c.width / 2)
+    const oy = Math.round(clamp(note.y, draft.y - 2.6 * unit, draft.y + 2.6 * unit) - c.height / 2)
+    ctx.fillStyle = 'white'
+    ctx.fillRect(0, 0, c.width, c.height)
+    ctx.drawImage(source, -ox, -oy, page.w, page.h)
+    const notes = bar.notes.slice()
+    notes[index < 0 ? notes.length : index] = draft
+    engrave(ctx, [{ ...bar, notes }], draft, ox, oy)
+  }, [source, bar, draft, index, page])
   const dirty = m !== note.m || +t !== note.t || +d !== note.d || mute !== !!note.mute
   const order = bar.notes
     .map((_, i) => i)
@@ -57,7 +82,7 @@ export function NoteEditor({
             fail('起始拍必须小于 ' + bar.beats)
             return
           }
-          save({ ...note, m, t: +t, d: +d, mute })
+          save(draft)
         }}
       >
         <h3>
@@ -66,23 +91,26 @@ export function NoteEditor({
             <X />
           </button>
         </h3>
-        <svg
+        <canvas
+          ref={canvas}
+          onPointerDown={(e) => {
+            if (!e.isPrimary || mute) return
+            e.currentTarget.setPointerCapture(e.pointerId)
+            drag.current = { y: e.clientY, m }
+          }}
+          onPointerMove={(e) => {
+            if (!drag.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
+            const next = clamp(drag.current.m + Math.round((drag.current.y - e.clientY) / 10), 21, 108)
+            if (m !== next) preview(next)
+          }}
+          onLostPointerCapture={() => {
+            drag.current = null
+          }}
           className="detailNote"
-          aria-label="原谱局部放大"
-          viewBox={[note.x - 7 * unit, note.y - 2.45 * unit, 14 * unit, 4.9 * unit].join(' ')}
-          preserveAspectRatio="xMidYMid slice"
-        >
-          {url && <image href={url} width={page.w} height={page.h} />}
-          <circle
-            cx={note.x}
-            cy={note.y}
-            r={unit * 0.8}
-            fill="#28af9430"
-            stroke="#11856c"
-            strokeWidth={unit * 0.09}
-          />
-          {note.added && <ellipse cx={note.x} cy={note.y} rx={unit * 0.48} ry={unit * 0.39} fill="#bb581b" />}
-        </svg>
+          aria-label="修改后的乐谱预览"
+          width={Math.round(20 * unit)}
+          height={Math.round(8.8 * unit)}
+        />
         {index >= 0 && (
           <div className="noteRow">
             <button
@@ -130,7 +158,7 @@ export function NoteEditor({
           )}
         </div>
         <div className="noteRow">
-          <small>±1 半音 · ±12 八度</small>
+          <small>上下拖动调音 · ±12 八度</small>
           <button type="button" onClick={() => preview(m)}>
             <Volume2 />
             试听
@@ -170,7 +198,13 @@ export function NoteEditor({
         </div>
         <div className="noteRow lengths">
           {[0.25, 0.5, 1, 1.5, 2, 4].map((v, i) => (
-            <button key={v} type="button" aria-pressed={+d === v} onClick={() => duration(String(v))}>
+            <button
+              key={v}
+              type="button"
+              aria-label={v + ' 拍'}
+              aria-pressed={+d === v}
+              onClick={() => duration(String(v))}
+            >
               {['¼', '½', '1', '1½', '2', '4'][i]}
             </button>
           ))}

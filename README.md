@@ -35,6 +35,7 @@ npm run dev
 | `npm run build` | 类型检查并生成 Web 应用到 `dist/` |
 | `npm run preview` | 在本机预览构建结果 |
 | `npm run apk` | 构建并签名 Android 测试包 |
+| `npm run release:android` | 构建并签名 Android 测试包，校验后输出同一局域网内有效 30 分钟的下载链接和二维码，服务运行期间保持终端打开 |
 
 Web 版采用 React、TypeScript、Vite 与 PWA。PDF.js 解析谱页，Verovio 排版 MusicXML，Web Audio 调度钢琴采样。安卓端通过 WebView 加载本地资源，使用 AudioRecord 采集琴声。
 

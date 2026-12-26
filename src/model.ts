@@ -4,8 +4,12 @@ export type Note = Point & {
   m: number
   t: number
   d: number
+  printed?: Point & { m: number; t: number; d: number; headW?: number; headH?: number }
+  staffTop?: number
+  space?: number
   headW?: number
   headH?: number
+  roll?: number // Playback delay in beats, preserving the written attack.
   tie?: boolean
   changed?: boolean
   mute?: boolean

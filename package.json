@@ -1,6 +1,6 @@
 {
   "name": "scoreflow",
-  "version": "0.1.26",
+  "version": "0.1.31",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -13,6 +13,7 @@
     "sample": "node scripts/sample.mjs",
     "format": "prettier --write src scripts/*.ts scripts/*.mjs tests vite.config.ts index.html",
     "apk": "bash scripts/android.sh",
+    "release:android": "npm run apk && npm run tablet-qr",
     "tablet-qr": "node scripts/send-apk.mjs",
     "test:pdf": "node --experimental-strip-types scripts/test-pdf.mjs"
   },

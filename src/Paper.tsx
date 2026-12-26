@@ -1,3 +1,4 @@
+import { editedImage } from './library'
 import { inset } from './margins'
 import type { PageFit } from './pageFit'
 import { useMemo, useEffect, useRef, useState, type PointerEvent } from 'react'
@@ -70,18 +71,27 @@ export function Paper({
   const y = fit.y
   const barHeight = current ? y(current.y + current.h) - y(current.y) : 0
   useEffect(() => {
-    const image = page.image
-    const item = visiblePages.get(image) ?? { url: URL.createObjectURL(image), users: 0 }
-    visiblePages.set(image, item)
-    item.users++
-    setUrl(item.url)
-    return () => {
-      if (--item.users === 0) {
-        visiblePages.delete(image)
-        URL.revokeObjectURL(item.url)
+    let live = true
+    let release = () => {}
+    const display = (image: Blob) => {
+      if (!live) return
+      const item = visiblePages.get(image) ?? { url: URL.createObjectURL(image), users: 0 }
+      visiblePages.set(image, item)
+      item.users++
+      setUrl(item.url)
+      release = () => {
+        if (--item.users === 0) {
+          visiblePages.delete(image)
+          URL.revokeObjectURL(item.url)
+        }
       }
     }
-  }, [page.image])
+    void editedImage(page).then(display, () => display(page.image))
+    return () => {
+      live = false
+      release()
+    }
+  }, [page.image, page.bars])
   const point = (ev: PointerEvent<SVGSVGElement>) => {
     const r = ev.currentTarget.getBoundingClientRect()
     return {
@@ -154,7 +164,6 @@ export function Paper({
           {notes.map(
             (n, i) =>
               !n.mute &&
-              !n.added &&
               isBlack(n.m) && (
                 <ellipse
                   key={i}
@@ -271,26 +280,12 @@ export function Paper({
                   cx={n.x}
                   cy={y(n.y)}
                   r={u * (n.added ? 10 : 7)}
-                  fill={n.added ? '#ef8c2a50' : '#219b8728'}
-                  stroke={n.added ? '#bb581b' : 'none'}
+                  fill={n.mute ? '#e0525233' : '#219b871a'}
+                  stroke={n.mute ? '#c43b3b' : 'none'}
                   strokeWidth={1.8 * u}
                 />
               ),
           )}
-        {notes
-          .filter((n) => n.added || n.changed)
-          .map((n, i) => (
-            <g key={i}>
-              {n.added && !n.mute && (
-                <circle cx={n.x} cy={y(n.y)} r={5 * u} fill={black && isBlack(n.m) ? keyBlue : '#ad4e27'} />
-              )}
-              {n.changed && (
-                <text x={n.x - 6 * u} y={y(n.y) - 10 * u} fill="#ad4e27" fontSize={u * 11} fontWeight="bold">
-                  {n.mute ? '×' : nameOf(n.m)}
-                </text>
-              )}
-            </g>
-          ))}
         {picked && current && (
           <g className="selectionGuide" pointerEvents="none">
             <line

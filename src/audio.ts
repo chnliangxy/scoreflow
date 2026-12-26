@@ -93,8 +93,8 @@ export function playback(
             master,
             buffers.get(rootKey(n.m))!,
             n.m,
-            base + (ev.at - start) * sec,
-            n.d * sec * 0.96,
+            base + (ev.at - start + (n.roll ?? 0)) * sec,
+            (n.d - (n.roll ?? 0)) * sec * 0.96,
             (n.m < 59 ? 0.55 : 0.78) / Math.sqrt(ev.notes.length),
             sustain(),
           )

@@ -1442,6 +1442,9 @@ h2 span {
 }
 
 .detailNote {
+  touch-action: none;
+  cursor: ns-resize;
+  object-fit: contain;
   width: 100%;
   height: clamp(76px, 13dvh, 108px);
   background: white;
