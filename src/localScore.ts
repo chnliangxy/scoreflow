@@ -1,8 +1,9 @@
+import { inlineKey, graceHeads } from './inlineSymbols.ts'
 import { markArpeggios } from './arpeggio.ts'
 import { markTies } from './ties.ts'
 import { clefChanges } from './clefs.ts'
 import { applyAccidentals } from './accidentals.ts'
-import { wholeHeads } from './wholeHeads.ts'
+import { wholeHeads, stackedWholes } from './wholeHeads.ts'
 import { timeBar } from './rhythm.ts'
 import { readMeter, tempoMark } from './meter.ts'
 import type { Bar, Note } from './model.ts'
@@ -139,6 +140,8 @@ function setTiming(
   b: Staff,
   bar: Bar,
   written: ReturnType<typeof pitchReader>,
+  key: number,
+  signatureEnd = bar.x,
 ) {
   const meter = readMeter(ink, w, h, a, b, bar.x, bar.x + bar.w)
   if (meter) {
@@ -151,7 +154,28 @@ function setTiming(
   const right = repeatDots(bar.x + bar.w, -1, a, b, pixel)
   if (left || right) bar.repeat = left && right ? 'BOTH' : left ? 'LEFT' : 'RIGHT'
   timeBar(bar, a.d, (a.y + 4 * a.d + b.y) / 2, pixel)
-  applyAccidentals(bar, a.d, pixel, written)
+  const ornaments = graceHeads(bar, a, b, pixel, (pt) => written(pt, key).pitch)
+  const mid = (a.y + 4 * a.d + b.y) / 2
+  for (const { grace, anchor } of ornaments) {
+    if (bar.notes.some((n) => n.grace && Math.abs(n.x - grace.x) < 0.6 * a.d)) continue
+    const delay = Math.min(0.125, anchor.d / 3)
+    if (anchor.t >= delay) {
+      grace.t = anchor.t - delay
+    } else {
+      grace.t = anchor.t
+      const lower = anchor.y >= mid
+      for (const n of bar.notes.filter(
+        (n) => n.t === grace.t && !n.changed && !n.added && n.y >= mid === lower,
+      )) {
+        n.t += delay
+        n.d = Math.max(0.01, n.d - delay)
+      }
+    }
+    grace.d = delay
+    bar.notes.push(grace)
+  }
+  bar.notes.sort((l, r) => l.x - r.x)
+  applyAccidentals({ ...bar, x: signatureEnd }, a.d, pixel, written)
   markArpeggios(bar, a.d, (a.y + 4 * a.d + b.y) / 2, pixel)
 }
 
@@ -208,6 +232,8 @@ export function retimePage(data: Uint8ClampedArray, w: number, h: number, bars: 
   const tools = symbols(data, ink, w)
   const tempo = tempoMark(ink, w, h, staffs[0])
   const readers = new Map<number, ReturnType<typeof pitchReader>>()
+  let currentKey = 0,
+    modulated = false
   const updated = bars.map((old) => {
     const bar = {
       ...old,
@@ -220,8 +246,47 @@ export function retimePage(data: Uint8ClampedArray, w: number, h: number, bars: 
     const a = staffs[2 * bar.row],
       b = staffs[2 * bar.row + 1]
     if (!a || !b || Math.abs(a.y - 2 * a.d - bar.y) > a.d) throw Error('谱行位置已改变')
-    if (!readers.has(bar.row)) readers.set(bar.row, pitchReader(a, b, tools))
-    setTiming(ink, w, h, a, b, bar, readers.get(bar.row)!)
+    let start = bar.x
+    if (!readers.has(bar.row)) {
+      readers.set(bar.row, pitchReader(a, b, tools))
+      currentKey = tools.signature(a, !tools.treble(a, false)).count
+      modulated = false
+    } else {
+      const change = inlineKey(bar.x, bar.x + bar.w, a, b, tools.black, currentKey)
+      if (change) {
+        currentKey = change.count
+        modulated = true
+        start = change.end
+        bar.notes = bar.notes.filter((n) => n.added || n.changed || n.x > change.end)
+      }
+    }
+    const written = readers.get(bar.row)!
+    if (modulated) for (const n of bar.notes) if (!n.changed && !n.added) n.m = written(n, currentKey).pitch
+    // Restore missing stacks in cached vector pages without replacing edited heads.
+    for (const staff of [a, b]) {
+      const mid = (a.y + 4 * a.d + b.y) / 2
+      for (const { x, y } of stackedWholes(tools.black, staff, start, bar.x + bar.w)) {
+        if ((staff === b) !== y >= mid) continue
+        if (
+          bar.notes.some((n) =>
+            [n, n.printed].some(
+              (pt) => pt && Math.abs(pt.x - x) < 0.8 * a.d && Math.abs(pt.y - y) < 0.7 * a.d,
+            ),
+          )
+        )
+          continue
+        bar.notes.push({
+          x,
+          y,
+          m: written({ x, y }, currentKey).pitch,
+          t: 0,
+          d: 4,
+          headW: a.d * 1.52,
+          headH: a.d,
+        })
+      }
+    }
+    setTiming(ink, w, h, a, b, bar, written, currentKey, start)
     beats = bar.beats
     return bar
   })
@@ -462,15 +527,19 @@ export function readPage(
           notes.push(n)
       }
     }
+    let barKey = key
     for (let i = 1; i < cuts.length; i++) {
       const x = cuts[i - 1],
         width = cuts[i] - x
       if (width < d * 1.25) continue
+      const change = i > 1 ? inlineKey(x, cuts[i], a, b, black, barKey) : undefined
+      if (change) barKey = change.count
       const group = notes
-        .filter((n) => n.x >= x && n.x < cuts[i] && outsideTempo(n, tempo))
+        .filter((n) => n.x >= (change?.end ?? x) && n.x < cuts[i] && outsideTempo(n, tempo))
         .sort((a, b) => a.x - b.x)
       const bar = { row: r / 2, x, y: a.y - 2 * d, w: width, h: b.y - a.y + 8 * d, beats, notes: group }
-      setTiming(ink, w, h, a, b, bar, written)
+      if (barKey !== key) for (const n of group) n.m = written(n, barKey).pitch
+      setTiming(ink, w, h, a, b, bar, written, barKey, change?.end)
       beats = bar.beats
       if (!bar.notes.length && width < 6 * d && cuts.length > 2) continue
       bars.push(bar)

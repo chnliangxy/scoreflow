@@ -80,6 +80,8 @@ export function Reader({ initial, close }: Input) {
   const [keyboard, showKeyboard] = useState(localStorage.pianoKeyboard !== 'no')
   const [sustain, setSustain] = useState(localStorage.pianoSustain === 'yes')
   const pedal = useRef(sustain)
+  const [horizontal, setHorizontal] = useState(localStorage.turnDirection === 'horizontal')
+  const swipe = useRef<{ x: number; y: number; top: boolean; bottom: boolean } | null>(null)
   const [dual, dualTo] = useState(localStorage.dual !== 'no')
   const [size, resize] = useState({ w: innerWidth, h: innerHeight })
   const [pos, move] = useState<{ page: number; beat: number; picked?: Note; pitches?: number[] }>({
@@ -787,6 +789,35 @@ export function Reader({ initial, close }: Input) {
         }}
         className={'stage' + (single ? ' lineStage' : rolling ? ' rolling' : '')}
         ref={stage}
+        onTouchStart={(e) => {
+          swipe.current = null
+          if (single || tool || zoom !== 1 || e.touches.length !== 1 || count < 2) return
+          const el = rolling ? (e.target as Element).closest('.spread') : e.currentTarget
+          if (!el) return
+          const t = e.touches[0]
+          swipe.current = {
+            x: t.clientX,
+            y: t.clientY,
+            top: el.scrollTop <= 2,
+            bottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 2,
+          }
+        }}
+        onTouchCancel={() => {
+          swipe.current = null
+        }}
+        onTouchEnd={(e) => {
+          const a = swipe.current
+          swipe.current = null
+          if (!a || e.touches.length || tool || single || zoom !== 1) return
+          const t = e.changedTouches[0],
+            dy = t.clientY - a.y
+          if (
+            Math.abs(dy) > 54 &&
+            Math.abs(dy) > Math.abs(t.clientX - a.x) * 1.35 &&
+            (dy < 0 ? a.bottom : a.top)
+          )
+            turn(dy < 0 ? 1 : -1)
+        }}
       >
         {single ? (
           <SingleLine
@@ -813,7 +844,9 @@ export function Reader({ initial, close }: Input) {
               style={
                 rolling
                   ? {
-                      transform: `translate3d(0,${(start / span - offset) * 100}%,0)`,
+                      transform: horizontal
+                        ? `translate3d(${(start / span - offset) * 100}%,0,0)`
+                        : `translate3d(0,${(start / span - offset) * 100}%,0)`,
                       transition: autoTurn ? undefined : 'none',
                     }
                   : { width: 'max-content', minWidth: '100%' }
@@ -976,6 +1009,21 @@ export function Reader({ initial, close }: Input) {
           >
             延音踏板
           </button>
+          <label className="turnDirection">
+            自动翻页
+            <select
+              aria-label="自动翻页方向"
+              value={horizontal ? 'horizontal' : 'vertical'}
+              onChange={(e) => {
+                localStorage.turnDirection = e.target.value
+                setHorizontal(e.target.value === 'horizontal')
+                setPreview(null)
+              }}
+            >
+              <option value="vertical">上下衔接</option>
+              <option value="horizontal">左右衔接</option>
+            </select>
+          </label>
           {count > 1 && (
             <button
               className={dual ? 'selected' : ''}

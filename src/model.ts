@@ -10,6 +10,7 @@ export type Note = Point & {
   headW?: number
   headH?: number
   roll?: number // Playback delay in beats, preserving the written attack.
+  grace?: boolean
   tie?: boolean
   changed?: boolean
   mute?: boolean
