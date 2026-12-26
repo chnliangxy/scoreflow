@@ -237,3 +237,25 @@ for (const dir of [-1, 1])
       )
     })
   }
+
+test('密集三度叠置时连续恢复中间符头，并将右侧二度归入同一和弦', () => {
+  const ctx = createCanvas(1200, 800).getContext('2d')
+  ctx.fillStyle = 'white'
+  ctx.fillRect(0, 0, 1200, 800)
+  ctx.fillStyle = 'black'
+  const d = 21
+  for (const y of [200, 470]) for (let k = 0; k < 5; k++) ctx.fillRect(60, y + k * d, 1080, 2)
+  for (const x of [400, 540]) {
+    ctx.fillRect(x + 11, 160, 3, x === 400 ? 136 : 115)
+    for (const step of x === 400 ? [1.5, 2.5, 3.5, 4.5] : [1.5, 2.5, 3.5, 1]) {
+      ctx.beginPath()
+      ctx.ellipse(x + (step === 1 ? 25 : 0), 201 + d * step, 13.7, 10.3, -0.4, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+  const { bars } = readPage(ctx.getImageData(0, 0, 1200, 800).data, 1200, 800)
+  assert.deepEqual(
+    timeline([{ bars }]).attacks.map((a) => a.notes.length),
+    [4, 4],
+  )
+})

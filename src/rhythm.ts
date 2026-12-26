@@ -220,6 +220,13 @@ function alignSeconds(marks: Mark[], d: number, pixel: Pixel) {
       )
         continue
       if (shifted.stem && Math.abs(shifted.stem.x - stem.x) > 0.23 * d) continue
+      const back = shifted.stem
+      if (
+        back &&
+        back.dir !== stem.dir &&
+        !marks.some((o) => Math.abs(o.n.x - normal.n.x) < 0.3 * d && Math.abs(o.n.y - back.tip) < 0.8 * d)
+      )
+        continue
       if (![0.15, 0.45, 0.8].every((t) => pixel(stem.x, shifted.n.y + t * stem.dir * d))) continue
       positions.set(shifted, normal.n.x)
       shifted.stem = stem
@@ -266,6 +273,29 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
   // hand has a note between their printed x positions.
   const whole = marks.filter((m) => m.hollow && !m.stem)
   const shifted = new Map<Mark, number>()
+  // Opposing voices can meet on one stem axis. Align the entire
+  // down-stem chord without copying the other voice's duration.
+  for (const right of marks) {
+    const stem = right.stem
+    if (!stem || stem.dir !== 1 || aligned(right) !== right.n.x) continue
+    const left = marks.find(
+      (o) =>
+        o.stem?.dir === -1 &&
+        Math.abs(o.stem.x - stem.x) < 0.16 * d &&
+        Math.abs(right.n.x - o.n.x - 1.1 * d) < 0.26 * d &&
+        Math.abs(right.n.y - o.n.y - 0.5 * d) < 0.17 * d &&
+        o.stem.tip < o.n.y - 1.6 * d &&
+        stem.tip > right.n.y + 1.6 * d,
+    )
+    if (!left) continue
+    for (const m of marks)
+      if (
+        m.stem?.dir === 1 &&
+        Math.abs(m.stem.x - stem.x) < 0.18 * d &&
+        Math.abs(m.stem.tip - stem.tip) < 0.25 * d
+      )
+        shifted.set(m, left.n.x)
+  }
   for (const right of whole) {
     const left = whole.find(
       (o) =>

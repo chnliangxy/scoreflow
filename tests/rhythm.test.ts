@@ -125,3 +125,20 @@ test('相邻同音全音符没有错位二度时各自起奏', () => {
     [0, 4],
   )
 })
+
+test('上下声部在同一符干轴相接时，同步起奏并保留各声部时值', () => {
+  const notes = [
+    [90, 120],
+    [112, 130],
+    [112, 170],
+  ].map(([x, y], i) => ({ x, y, m: 70 - i, t: 0, d: 1 }))
+  const bar: Bar = { x: 0, y: 0, w: 240, h: 300, row: 0, beats: 4, notes }
+  timeBar(bar, 20, 200, (x, y) =>
+    Number((Math.abs(x - 101) < 2 && y >= 50 && y <= 220) || (x - 90) ** 2 + (y - 120) ** 2 < 90),
+  )
+  assert.equal(timeline([{ bars: [bar] }]).attacks.length, 1)
+  assert.deepEqual(
+    bar.notes.map((n) => n.d),
+    [1, 2, 2],
+  )
+})

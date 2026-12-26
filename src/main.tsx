@@ -22,6 +22,8 @@ import { prepareLayout, prepareRhythm, importScore, library, remove, store } fro
 import { needsLayout } from './margins'
 import { Reader } from './Reader'
 import type { Sheet } from './model'
+import { BatchDialog } from './BatchDialog'
+import { importError, missingPages, type Job } from './batch'
 import './style.css'
 
 const tabs = [
@@ -41,6 +43,7 @@ function App() {
   const [newFolder, setNewFolder] = useState(false)
   const [folders, setFolders] = useState<string[]>(() => JSON.parse(localStorage.folders || '[]'))
   const [alphabet, setAlphabet] = useState(false)
+  const [batch, setBatch] = useState<Job[]>([])
   const file = useRef<HTMLInputElement>(null)
   useEffect(() => {
     library()
@@ -97,13 +100,7 @@ function App() {
       progress('正在打开曲谱')
       await open(s)
     } catch (err) {
-      const detail = err instanceof Error ? err.message : '请检查文件'
-      const reason =
-        err instanceof Error && err.name === 'QuotaExceededError'
-          ? '本机存储空间不足，请清理空间后重试'
-          : err instanceof Error && err.name === 'PasswordException'
-            ? '暂不支持加密 PDF，请选择无密码版本'
-            : detail
+      const reason = importError(err)
       setError('导入失败（' + stage.replace(/^正在/, '') + '） ' + reason)
     } finally {
       setStatus('')
@@ -188,15 +185,23 @@ function App() {
           </button>
           <input
             type="file"
+            multiple
             accept=".pdf,.jpg,.jpeg,.webp,.png,.musicxml,.xml,.mxl"
             ref={file}
             hidden
             onChange={(e) => {
-              const f = e.target.files?.[0]
+              const files = Array.from(e.target.files ?? [])
               e.target.value = ''
-              if (f) upload(f)
+              if (files.length > 1) setBatch(files)
+              else if (files.length) upload(files[0])
             }}
           />
+        </div>
+        <div className="batchHint">
+          <small>导入时可多选文件，批量识谱</small>
+          {visible.some(missingPages) && (
+            <button onClick={() => setBatch(visible.filter(missingPages))}>批量补识别</button>
+          )}
         </div>
         {error && (
           <div className="error" role="alert">
@@ -211,7 +216,7 @@ function App() {
             <div className="featuredText">
               <div className="eyebrow">
                 <AudioLines size={17} />
-                {featured.opened ? '继续阅读' : '精选示例'}
+                {featured.opened ? '继续阅读' : '最近添加'}
               </div>
               <h1>{featured.title}</h1>
               <p>
@@ -292,6 +297,17 @@ function App() {
         )}
         <p className="fileHint">支持 PDF、图片和 MusicXML</p>
       </main>
+      {!!batch.length && (
+        <BatchDialog
+          jobs={batch}
+          folder={tab.startsWith('folder:') ? tab.slice(7) : ''}
+          saved={(s) => {
+            setScores((prev) => [s, ...prev.filter((item) => item.id !== s.id)])
+            if (!('id' in batch[0])) go(s.folder ? 'folder:' + s.folder : '全部曲谱')
+          }}
+          close={() => setBatch([])}
+        />
+      )}
       {status && (
         <div className="mask">
           <div className="busy">
