@@ -36,7 +36,7 @@ export function wholeHeads(
     for (let x = Math.round(left); x < right; x += step) {
       if (!pixel(x - 0.62 * d, y - 0.16 * d) || !pixel(x + 0.62 * d, y - 0.16 * d)) continue
       if (!pixel(x - 0.62 * d, y + 0.16 * d) || !pixel(x + 0.62 * d, y + 0.16 * d)) continue
-      if (pixel(x, y - 0.16 * d) || pixel(x, y + 0.16 * d)) continue
+      if (!pixel(x - 0.5 * d, y - 0.17 * d) || pixel(x, y - 0.16 * d) || pixel(x, y + 0.16 * d)) continue
       let edges = 0,
         inside = 0,
         outside = 0,
@@ -80,6 +80,49 @@ export function wholeHeads(
       accepted.push({ ...h, x: (h.x + peers.at(-1)!.x) / 2 })
       break
     }
+  }
+  // Three or more touching whole notes can make *both* outer rims
+  // continuous. Verify repeated white openings and independent top/bottom
+  // rims rather than requiring a neighbouring head with a broken edge.
+  // The space between a roll sign and two stacked heads can resemble
+  // another opening. A genuine offset whole head sits a full head away.
+  return stackedWholes(pixel, staff, left, right, accepted).filter(
+    (h) =>
+      ![-1, 1].every((delta) =>
+        accepted.some((o) => o.k === h.k + delta && o.x - h.x > 0.75 * d && o.x - h.x < 1.15 * d),
+      ),
+  )
+}
+
+export function stackedWholes(
+  pixel: (x: number, y: number) => number,
+  staff: Staff,
+  left: number,
+  right: number,
+  accepted: WholeHead[] = [],
+) {
+  const d = staff.d
+  const stacks: WholeHead[] = []
+  for (let k = -10; k <= 18; k++) {
+    const y = staff.y + (k * d) / 2
+    for (let x = Math.ceil(left); x < right; x++) {
+      if (!pixel(x - 0.5 * d, y - 0.17 * d) || pixel(x, y - 0.16 * d) || pixel(x, y + 0.16 * d)) continue
+      const hit = (u: number, v: number) => pixel(x + u * d, y + v * d)
+      if (
+        ![-1, 1].every(
+          (sign) =>
+            hit(0.5 * sign, -0.17) && hit(0.5 * sign, 0.17) && hit(0.6 * sign, 0.12) && hit(0, sign * 0.46),
+        )
+      )
+        continue
+      if (hit(-0.91, -0.2) || hit(0.91, 0.2) || hit(-0.08, -0.24) || hit(0.08, 0.24)) continue
+      stacks.push({ x, y, k })
+    }
+  }
+  for (const h of stacks) {
+    if (accepted.some((o) => o.k === h.k && Math.abs(o.x - h.x) < d)) continue
+    const has = (delta: number) => stacks.some((o) => o.k === h.k + delta && Math.abs(o.x - h.x) < 0.19 * d)
+    if ((has(-2) && has(2)) || (has(-2) && has(-4)) || (has(2) && has(4))) accepted.push(h)
   }
   return accepted
 }

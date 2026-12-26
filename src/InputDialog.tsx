@@ -53,7 +53,7 @@ export function InputDialog({
           </button>
         </h3>
         <div className="inputModes">
-          {(['mic', 'usb', 'ble', 'system'] as const).map((k) => (
+          {(['mic', 'ble', 'usb', 'system'] as const).map((k) => (
             <button
               key={k}
               aria-pressed={mode === k}

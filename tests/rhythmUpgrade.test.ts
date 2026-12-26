@@ -152,3 +152,15 @@ test('旧版已重试的空页在引擎升级后可恢复，后页继承新拍�
   assert.equal(fixed.beat, 7.5)
   assert.equal(fixed.pages[1].ink, old.pages[1].ink)
 })
+
+test('重扫旧谱保留手动编辑的小节，同页其他小节仍补回漏音', async () => {
+  const old = sheet()
+  old.rhythmVersion = 11
+  const note = { x: 30, y: 25, m: 60, t: 0, d: 1 }
+  old.pages[0].bars[0].notes = [{ ...note, changed: true }]
+  const result = await upgradeRhythm(old, async (p) => ({
+    bars: p.bars.map((b) => ({ ...b, notes: [note] })),
+  }))
+  assert.equal(result.pages[0].bars[0], old.pages[0].bars[0])
+  assert.deepEqual(result.pages[0].bars[1].notes, [note])
+})

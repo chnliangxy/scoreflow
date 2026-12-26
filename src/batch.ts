@@ -16,7 +16,7 @@ export function importError(err: unknown) {
 
 export async function fillMissing(
   s: Sheet,
-  scan: (p: Page, beats: number) => Promise<Page['bars']>,
+  scan: (p: Page, beats: number, firstPage: boolean) => Promise<Page['bars']>,
   progress: Progress,
 ) {
   const pages = [...s.pages]
@@ -24,7 +24,7 @@ export async function fillMissing(
   for (const [i, p] of pages.entries()) {
     if (s.format === 'MusicXML' || p.bars.length) continue
     progress('正在识别第 ' + (i + 1) + ' / ' + pages.length + ' 页')
-    const bars = await scan(p, pages[i - 1]?.bars.at(-1)?.beats ?? 4)
+    const bars = await scan(p, pages[i - 1]?.bars.at(-1)?.beats ?? 4, i === 0)
     if (bars.length) {
       pages[i] = { ...p, bars, local: 'image' }
       changed = true

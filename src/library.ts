@@ -1,3 +1,4 @@
+import { linkPageTies } from './ties'
 import { engrave } from './engrave'
 import { pdfPaths } from './pdfPaths'
 import { readPage, retimePage, type Shape } from './localScore'
@@ -75,12 +76,13 @@ async function drawImage(blob: Blob, c: HTMLCanvasElement) {
     URL.revokeObjectURL(url)
   }
 }
-export async function prepareLayout(page: Page, first: boolean) {
+export async function prepareLayout(page: Page, first: boolean, source?: HTMLCanvasElement) {
   if (!needsLayout(page.layout)) return
   const w = Math.min(1024, page.w)
   const c = paper(w, Math.round((w * page.h) / page.w))
   try {
-    await drawImage(page.image, c)
+    if (source) c.getContext('2d')!.drawImage(source, 0, 0, w, c.height)
+    else await drawImage(page.image, c)
     page.layout = detectLayout(c.getContext('2d')!.getImageData(0, 0, w, c.height).data, w, c.height, first)
   } catch {
     page.layout = null
@@ -88,10 +90,11 @@ export async function prepareLayout(page: Page, first: boolean) {
     c.width = 0
   }
 }
-async function coverFor(pages: Page[]) {
+async function coverFor(pages: Page[], source?: HTMLCanvasElement, total = pages.length) {
   const cover = paper(880, Math.round((880 * pages[0].h) / pages[0].w))
-  await drawImage(pages[0].image, cover)
-  if (pages[0].layout) cleanCanvas(cover, pages[0].layout, 1, pages.length)
+  if (source) cover.getContext('2d')!.drawImage(source, 0, 0, cover.width, cover.height)
+  else await drawImage(pages[0].image, cover)
+  if (pages[0].layout) cleanCanvas(cover, pages[0].layout, 1, total)
   return cover.toDataURL('image/jpeg', 0.9)
 }
 export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
@@ -101,7 +104,7 @@ export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
     if (preset) s = upgradeGuide(s, preset)
   }
   const retime = async (page: Page, initialBeats: number, index: number) => {
-    progress('正在更新音高和节奏 ' + (index + 1) + ' / ' + s.pages.length)
+    progress('正在按最新规则更新')
     const { w, h } = page
     const c = paper(w, h)
     try {
@@ -109,33 +112,44 @@ export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
       const data = c.getContext('2d')!.getImageData(0, 0, w, h).data
       // Restoring missing heads needs a fresh scan. Preserve manual edits
       // and PDF vector positions when only the raster preview is available.
-      if (
-        page.local === 'image' &&
-        !page.bars.some((b) => b.notes.some((n) => n.changed || n.added || n.mute))
-      ) {
-        const result = readPage(data, w, h, [], initialBeats)
-        if (result.bars.length === page.bars.length) return result
+      if (page.local === 'image') {
+        const result = readPage(data, w, h, [], initialBeats, index === 0)
+        if (
+          result.bars.length === page.bars.length &&
+          result.bars.every((bar, k) => {
+            const old = page.bars[k]
+            return old.row === bar.row && Math.abs(old.x - bar.x) < w * 0.01
+          })
+        )
+          return result
       }
-      return retimePage(data, w, h, page.bars, initialBeats)
+      return retimePage(data, w, h, page.bars, initialBeats, index === 0)
     } finally {
       c.width = 0
     }
   }
   const updated = await upgradeRhythm(s, retime)
-  return recoverEmpty(
+  const result = await recoverEmpty(
     updated,
     async (page, beats, i) => {
-      progress('正在检查第 ' + (i + 1) + ' 页')
-      return scanImage(page, beats)
+      progress('正在按最新规则更新')
+      return scanImage(page, beats, i === 0)
     },
     retime,
   )
+  if (result !== s)
+    for (const [i, page] of result.pages.entries()) {
+      const prev = result.pages[i - 1]
+      if (prev?.local && page.local && page !== s.pages[i] && prev !== s.pages[i - 1])
+        linkPageTies(prev.bars.at(-1), page.bars[0])
+    }
+  return result
 }
-function scan(c: HTMLCanvasElement, paths: Shape[] = [], initialBeats = 4) {
+function scan(c: HTMLCanvasElement, paths: Shape[] = [], initialBeats = 4, firstPage = true) {
   const { width: w, height: h } = c
   const pixels = c.getContext('2d')!.getImageData(0, 0, w, h).data
-  let result = readPage(pixels, w, h, paths, initialBeats)
-  if (!result.bars.length && paths.length) result = readPage(pixels, w, h, [], initialBeats)
+  let result = readPage(pixels, w, h, paths, initialBeats, firstPage)
+  if (!result.bars.length && paths.length) result = readPage(pixels, w, h, [], initialBeats, firstPage)
   const { bars, vectorHeads, tempo } = result
   return {
     bars,
@@ -144,7 +158,14 @@ function scan(c: HTMLCanvasElement, paths: Shape[] = [], initialBeats = 4) {
     local: bars.length ? (vectorHeads ? ('vector' as const) : ('image' as const)) : undefined,
   }
 }
-export async function importScore(file: File, progress: (msg: string) => void, seed = false): Promise<Sheet> {
+export type ImportSession = { worker?: import('pdfjs-dist/legacy/build/pdf.mjs').PDFWorker }
+export async function importScore(
+  file: File,
+  progress: (msg: string) => void,
+  seed = false,
+  session?: ImportSession,
+  images: File[] = [file],
+): Promise<Sheet> {
   if (file.size > 80 * 1024 * 1024) throw Error('请选择小于 80 MB 的文件')
   const ext = file.name.split('.').pop()?.toLowerCase()
   let title = file.name.replace(/\.[^.]*$/, ''),
@@ -153,9 +174,25 @@ export async function importScore(file: File, progress: (msg: string) => void, s
     bpm = 80
   let pages: Page[] = []
   function scanNext(c: HTMLCanvasElement, paths: Shape[] = []) {
-    const { tempo, ...notes } = scan(c, paths, pages.at(-1)?.bars.at(-1)?.beats ?? 4)
+    const { tempo, ...notes } = scan(c, paths, pages.at(-1)?.bars.at(-1)?.beats ?? 4, !pages.length)
     if (!pages.length && tempo) bpm = tempo
     return notes
+  }
+  // Generate the thumbnail and layout before releasing the full canvas.
+  // Re-decoding each stored PNG for both operations is costly on mobile.
+  let cover = ''
+  async function append(c: HTMLCanvasElement, total: number, paths: Shape[] = []) {
+    const page: Page = {
+      w: c.width,
+      h: c.height,
+      ...(preset?.[pages.length] ?? scanNext(c, paths)),
+      ink: [],
+      image: await asBlob(c),
+    }
+    await prepareLayout(page, !pages.length, c)
+    if (!preset) linkPageTies(pages.at(-1)?.bars.at(-1), page.bars[0])
+    pages.push(page)
+    if (pages.length === 1) cover = await coverFor(pages, c, total)
   }
   const preset = seed && ext === 'pdf' ? await guide(file) : undefined
   if (import.meta.env.MODE === 'tablet' && preset) {
@@ -178,7 +215,8 @@ export async function importScore(file: File, progress: (msg: string) => void, s
     progress('正在读取 PDF 文件')
     const data = await file.arrayBuffer()
     progress('正在解析 PDF')
-    const task = pdf.getDocument({ data })
+    if (session) session.worker ??= new pdf.PDFWorker()
+    const task = pdf.getDocument({ data, worker: session?.worker })
     try {
       const doc = await task.promise
       if (doc.numPages > 100) throw Error('单次最多导入 100 页，请拆分文件')
@@ -198,13 +236,7 @@ export async function importScore(file: File, progress: (msg: string) => void, s
           const paths = preset ? [] : pdfPaths(await p.getOperatorList(), pdf.OPS, view.transform)
           await p.render({ canvas: c, viewport: view }).promise
           if (!preset) progress('正在本地识谱 ' + (i + 1) + ' / ' + doc.numPages)
-          pages.push({
-            w: c.width,
-            h: c.height,
-            ...(preset?.[i] ?? scanNext(c, paths)),
-            image: await asBlob(c),
-            ink: [],
-          })
+          await append(c, doc.numPages, paths)
         } finally {
           c.width = 0
           p.cleanup()
@@ -215,12 +247,28 @@ export async function importScore(file: File, progress: (msg: string) => void, s
     }
   } else if (ext && ['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
     format = '图片'
-    const img = await createImageBitmap(file)
-    const scale = Math.min(1, 2523 / img.width, 3650 / img.height)
-    const c = paper(Math.round(img.width * scale), Math.round(img.height * scale))
-    c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
-    img.close()
-    pages = [{ w: c.width, h: c.height, image: await asBlob(c), ink: [], ...scanNext(c) }]
+    if (images.length > 100) throw Error('每份曲谱最多合并 100 张图片')
+    for (const [index, image] of images.entries()) {
+      if (image.size > 80 * 1024 * 1024) throw Error(image.name + ' 超过 80 MB')
+      progress('正在识别图片 ' + (index + 1) + ' / ' + images.length)
+      const img = await createImageBitmap(image)
+      const scale = Math.min(1, 2523 / img.width, 3650 / img.height)
+      const c = paper(Math.round(img.width * scale), Math.round(img.height * scale))
+      c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
+      img.close()
+      try {
+        await append(c, images.length)
+      } finally {
+        c.width = 0
+      }
+    }
+  } else if (ext === 'mid' || ext === 'midi') {
+    format = 'MIDI'
+    progress('正在读取 MIDI 并排版')
+    const midi = (await import('./midiFile')).parseMidi(new Uint8Array(await file.arrayBuffer()))
+    const music = await (await import('./xml')).readMusic(new File([midi.xml], 'score.musicxml'), midi.notes)
+    pages = music.pages
+    bpm = midi.bpm
   } else if (ext && ['mxl', 'musicxml', 'xml'].includes(ext)) {
     format = 'MusicXML'
     progress('正在排版乐谱')
@@ -229,7 +277,7 @@ export async function importScore(file: File, progress: (msg: string) => void, s
     title = music.title || title
     author = music.author
     bpm = music.bpm
-  } else throw Error('支持 PDF、图片和 MusicXML 文件')
+  } else throw Error('支持 PDF、图片、MusicXML 和 MIDI 文件')
   if (!pages.length) throw Error('没有可显示的谱页')
   progress('正在整理谱面')
   for (const [i, page] of pages.entries()) await prepareLayout(page, i === 0)
@@ -243,7 +291,7 @@ export async function importScore(file: File, progress: (msg: string) => void, s
     favorite: false,
     created: Date.now(),
     opened: 0,
-    cover: await coverFor(pages),
+    cover: cover || (await coverFor(pages)),
     format,
     pages,
     bpm,
@@ -253,18 +301,18 @@ export async function importScore(file: File, progress: (msg: string) => void, s
     source: file,
   }
 }
-export async function scanImage(p: Page, initialBeats: number) {
+export async function scanImage(p: Page, initialBeats: number, firstPage = true) {
   const c = paper(p.w, p.h)
   try {
     await drawImage(p.image, c)
-    const { bars } = scan(c, [], initialBeats)
+    const { bars } = scan(c, [], initialBeats, firstPage)
     return bars
   } finally {
     c.width = 0
   }
 }
-export async function recognizePage(p: Page, initialBeats = 4) {
-  if (import.meta.env.MODE === 'tablet') return scanImage(p, initialBeats)
+export async function recognizePage(p: Page, initialBeats = 4, firstPage = true) {
+  if (import.meta.env.MODE === 'tablet') return scanImage(p, initialBeats, firstPage)
   const res = await fetch('/api/recognize', {
     method: 'POST',
     headers: { 'Content-Type': 'image/png', 'X-Folio': 'page' },

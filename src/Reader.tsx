@@ -5,6 +5,9 @@ import { editHit, reviseBar, suggestNote } from './noteEdit'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
+  BookOpen,
+  Waves,
+  Paintbrush,
   GalleryHorizontal,
   AudioLines,
   ChevronDown,
@@ -80,6 +83,8 @@ export function Reader({ initial, close }: Input) {
   const [keyboard, showKeyboard] = useState(localStorage.pianoKeyboard !== 'no')
   const [sustain, setSustain] = useState(localStorage.pianoSustain === 'yes')
   const pedal = useRef(sustain)
+  const [horizontal, setHorizontal] = useState(localStorage.turnDirection === 'horizontal')
+  const swipe = useRef<{ x: number; y: number; top: boolean; bottom: boolean } | null>(null)
   const [dual, dualTo] = useState(localStorage.dual !== 'no')
   const [size, resize] = useState({ w: innerWidth, h: innerHeight })
   const [pos, move] = useState<{ page: number; beat: number; picked?: Note; pitches?: number[] }>({
@@ -324,9 +329,9 @@ export function Reader({ initial, close }: Input) {
     const updatedPages = [...s.pages]
     try {
       for (const { p, i } of pending) {
-        setBusy('正在识谱 ' + (i + 1) + ' / ' + count)
+        setBusy('正在按最新规则更新')
         try {
-          const bars = await recognizePage(p, updatedPages[i - 1]?.bars.at(-1)?.beats ?? 4)
+          const bars = await recognizePage(p, updatedPages[i - 1]?.bars.at(-1)?.beats ?? 4, i === 0)
           if (!live.current) return
           if (!bars.length) {
             failed++
@@ -787,6 +792,35 @@ export function Reader({ initial, close }: Input) {
         }}
         className={'stage' + (single ? ' lineStage' : rolling ? ' rolling' : '')}
         ref={stage}
+        onTouchStart={(e) => {
+          swipe.current = null
+          if (single || tool || zoom !== 1 || e.touches.length !== 1 || count < 2) return
+          const el = rolling ? (e.target as Element).closest('.spread') : e.currentTarget
+          if (!el) return
+          const t = e.touches[0]
+          swipe.current = {
+            x: t.clientX,
+            y: t.clientY,
+            top: el.scrollTop <= 2,
+            bottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 2,
+          }
+        }}
+        onTouchCancel={() => {
+          swipe.current = null
+        }}
+        onTouchEnd={(e) => {
+          const a = swipe.current
+          swipe.current = null
+          if (!a || e.touches.length || tool || single || zoom !== 1) return
+          const t = e.changedTouches[0],
+            dy = t.clientY - a.y
+          if (
+            Math.abs(dy) > 54 &&
+            Math.abs(dy) > Math.abs(t.clientX - a.x) * 1.35 &&
+            (dy < 0 ? a.bottom : a.top)
+          )
+            turn(dy < 0 ? 1 : -1)
+        }}
       >
         {single ? (
           <SingleLine
@@ -813,7 +847,9 @@ export function Reader({ initial, close }: Input) {
               style={
                 rolling
                   ? {
-                      transform: `translate3d(0,${(start / span - offset) * 100}%,0)`,
+                      transform: horizontal
+                        ? `translate3d(${(start / span - offset) * 100}%,0,0)`
+                        : `translate3d(0,${(start / span - offset) * 100}%,0)`,
                       transition: autoTurn ? undefined : 'none',
                     }
                   : { width: 'max-content', minWidth: '100%' }
@@ -932,70 +968,93 @@ export function Reader({ initial, close }: Input) {
         </div>
       )}
       {panel === 'options' && (
-        <div className="popover options">
-          <button disabled={zoom <= 1} aria-label="缩小" onClick={() => zoomBy(-0.2)}>
-            <Minus />
-          </button>
-          <button onClick={() => zoomTo(1)}>{Math.round(zoom * 100)}%</button>
-          <button aria-label="放大" onClick={() => zoomBy(0.2)}>
-            <Plus />
-          </button>
-          <button
-            aria-label="黑键标注"
-            aria-pressed={s.black}
-            className={s.black ? 'selected' : ''}
-            onClick={() => update({ black: !s.black })}
-          >
-            <Piano />
-            黑键标注
-          </button>
-          {missing.length > 0 && (
-            <button className="retryPages" disabled={!!busy} onClick={recognize}>
-              <ScanLine />
-              {missingLabel}无小节数据 · 重试识谱
+        <section className="popover options" aria-label="读谱设置">
+          <div className={'optionGrid' + (count === 1 ? ' singlePageOptions' : '')}>
+            <div className="zoomGroup" role="group" aria-label="谱面缩放">
+              <button disabled={zoom <= 1} aria-label="缩小" onClick={() => zoomBy(-0.2)}>
+                <Minus />
+              </button>
+              <button title="恢复原始大小" onClick={() => zoomTo(1)}>
+                {Math.round(zoom * 100)}%
+              </button>
+              <button disabled={zoom >= 2.6} aria-label="放大" onClick={() => zoomBy(0.2)}>
+                <Plus />
+              </button>
+            </div>
+            <label className="turnDirection">
+              自动翻页
+              <span>
+                {horizontal ? '左右' : '上下'}
+                <ChevronDown size={16} />
+              </span>
+              <select
+                aria-label="自动翻页方向"
+                value={horizontal ? 'horizontal' : 'vertical'}
+                onChange={(e) => {
+                  localStorage.turnDirection = e.target.value
+                  setHorizontal(e.target.value === 'horizontal')
+                  setPreview(null)
+                }}
+              >
+                <option value="vertical">上下衔接</option>
+                <option value="horizontal">左右衔接</option>
+              </select>
+            </label>
+            <button aria-pressed={s.black} onClick={() => update({ black: !s.black })}>
+              <Paintbrush />
+              黑键标注
             </button>
-          )}
-          <button
-            aria-pressed={keyboard}
-            className={keyboard ? 'selected' : ''}
-            onClick={() => {
-              localStorage.pianoKeyboard = keyboard ? 'no' : 'yes'
-              showKeyboard(!keyboard)
-            }}
-          >
-            虚拟键盘
-          </button>
-          <button
-            aria-pressed={sustain}
-            className={sustain ? 'selected' : ''}
-            onClick={() => {
-              pedal.current = !sustain
-              localStorage.pianoSustain = sustain ? 'no' : 'yes'
-              setSustain(!sustain)
-            }}
-          >
-            延音踏板
-          </button>
-          {count > 1 && (
+            {count > 1 && (
+              <button
+                aria-pressed={dual}
+                onClick={() => {
+                  localStorage.dual = dual ? 'no' : 'yes'
+                  dualTo(!dual)
+                  zoomTo(1)
+                }}
+              >
+                <BookOpen />
+                横屏双页
+              </button>
+            )}
             <button
-              className={dual ? 'selected' : ''}
+              aria-pressed={keyboard}
               onClick={() => {
-                localStorage.dual = dual ? 'no' : 'yes'
-                dualTo(!dual)
-                zoomTo(1)
+                localStorage.pianoKeyboard = keyboard ? 'no' : 'yes'
+                showKeyboard(!keyboard)
               }}
             >
-              横屏双页
+              <Piano />
+              虚拟键盘
             </button>
-          )}
-          <button aria-label="导出标注版 PDF" disabled={!!busy} onClick={download}>
-            <Download />
-            <span>导出</span>
-          </button>
-          <button title="关闭设置" onClick={() => panelTo('')}>
-            <X />
-          </button>
-        </div>
+            <button
+              aria-pressed={sustain}
+              onClick={() => {
+                pedal.current = !sustain
+                localStorage.pianoSustain = sustain ? 'no' : 'yes'
+                setSustain(!sustain)
+              }}
+            >
+              <Waves />
+              延音踏板
+            </button>
+            <button className="exportScore" aria-label="导出标注版 PDF" disabled={!!busy} onClick={download}>
+              <Download />
+              导出 PDF
+            </button>
+            <button className="finishOptions" title="关闭设置" onClick={() => panelTo('')}>
+              <Check />
+              完成
+            </button>
+            {missing.length > 0 && (
+              <button className="retryPages" disabled={!!busy} onClick={recognize}>
+                <ScanLine />
+                <span>{missingLabel}未识别</span>
+                <strong>重试识谱</strong>
+              </button>
+            )}
+          </div>
+        </section>
       )}
       {panel === 'mic' && (
         <InputDialog
