@@ -1,3 +1,4 @@
+import { outerSteps, hasLedgerSupport, ledgers } from './ledger.ts'
 import { inlineKey, graceHeads } from './inlineSymbols.ts'
 import { markArpeggios } from './arpeggio.ts'
 import { markTies } from './ties.ts'
@@ -286,7 +287,14 @@ export function retimePage(
       }
     }
     const written = readers.get(bar.row)!
-    if (modulated) for (const n of bar.notes) if (!n.changed && !n.added) n.m = written(n, currentKey).pitch
+    for (const n of bar.notes) {
+      if (n.changed || n.added || n.mute) continue
+      const pitch = written(n, currentKey).pitch
+      if (modulated) n.m = pitch
+      // Reapply octave changes once on cached vector pages, retaining
+      // the existing alteration when only the register has changed.
+      else if (Math.abs(Math.abs(pitch - n.m) - 12) <= 2) n.m += Math.sign(pitch - n.m) * 12
+    }
     // Restore missing stacks in cached vector pages without replacing edited heads.
     for (const staff of [a, b]) {
       const mid = (a.y + 4 * a.d + b.y) / 2
@@ -400,7 +408,7 @@ export function readPage(
       }
       const pending: Note[] = []
       const crowded: { note: Note; score: number }[] = []
-      for (let k = -10; k <= 18; k++) {
+      for (let k = -outerSteps; k <= 8 + outerSteps; k++) {
         const y = s.y + (k * s.d) / 2
         if (lower ? y < mid : y >= mid) continue
         const candidates: { x: number; score: number; vector: boolean }[] = []
@@ -421,6 +429,7 @@ export function readPage(
           const x = vector ? vector.x + vector.w / 2 : left + pos * step
           if (x < left || x >= end) continue
           if (!black(x, y - 0.22 * d) && !black(x, y + 0.22 * d)) continue
+          if (!hasLedgerSupport(x, y, k, s, black)) continue
           let inside = 0,
             outside = 0,
             rim = 0
@@ -603,6 +612,37 @@ export function readPage(
           }
         }
       }
+      // Recover a filled inner head between two aligned chord tones.
+      // Require the common stem, a solid core and clear outer flanks.
+      for (const top of notes.slice()) {
+        if (Math.abs(top.y - s.y) > 5 * d) continue
+        const y = top.y + s.d
+        if (!notes.some((o) => Math.abs(o.x - top.x) < 0.16 * d && Math.abs(o.y - y - s.d) < 0.1 * d))
+          continue
+        if (notes.some((o) => Math.abs(o.x - top.x) < 0.82 * d && Math.abs(o.y - y) < 0.74 * d)) continue
+        const x = top.x
+        if (
+          ![-1, 1].some(
+            (dir) =>
+              stems(
+                x + (dir * 0.56 - 0.16) * d,
+                x + (dir * 0.56 + 0.16) * d,
+                y - 0.92 * d,
+                y + 0.92 * d,
+                0.92,
+              ).length,
+          )
+        )
+          continue
+        if (!sample.every(([u, v]) => black(x + u * 0.64 * d, y + v * 0.64 * d))) continue
+        if (
+          ![-1, 1].every(
+            (dir) => !black(x + dir * 0.9 * d, y + 0.18 * d) && !black(x + dir * 0.9 * d, y - 0.18 * d),
+          )
+        )
+          continue
+        notes.push({ x, y, m: written({ x, y }, key).pitch, t: 0, d: 1, headW: d * 1.08, headH: d * 0.94 })
+      }
       // Up-stem seconds are scanned before the normal head below them.
       for (const n of pending) {
         if (notes.some((o) => Math.abs(o.x - n.x) < 0.8 * d && Math.abs(o.y - n.y) < 0.74 * d)) continue
@@ -707,40 +747,101 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
     if (dots >= 2) return false
     return !lower
   }
-  // Long dashed octave lines in typeset piano music. Require regularly
-  // spaced dashes with a printed prefix, not a solid slur or staff rule.
-  function octave(s: Staff) {
+  // The two counters of the printed 8 are stacked above one another.
+  // Requiring both keeps text, hairpins and dashed tempo lines out.
+  function octaveStart(first: number, y: number, d: number) {
+    for (let x = Math.round(first - 4 * d); x < first - 1.5 * d; x++) {
+      const edges: number[] = []
+      for (let j = Math.round(y - 1.55 * d); j <= y + 0.95 * d; j++) {
+        if (!black(x, j)) continue
+        const top = j
+        while (j < y + 0.95 * d && black(x, j + 1)) j++
+        edges.push(top, j)
+      }
+      for (let i = 1; i + 4 < edges.length; i += 2) {
+        // A slur can split the lower loop into two smaller gaps.
+        const bottom = edges[i + 3] - edges[i + 2] < 0.23 * d && i + 6 < edges.length ? i + 4 : i + 2
+        const upper = (edges[i] + edges[i + 1]) / 2,
+          lower = (edges[bottom] + edges[bottom + 1]) / 2
+        if (Math.abs(upper - y + 0.68 * d) > 0.55 * d || Math.abs(lower - y - 0.15 * d) > 0.44 * d) continue
+        if (
+          ![i, bottom].every(
+            (k) => edges[k + 1] - edges[k] >= 0.23 * d && edges[k + 1] - edges[k] <= 0.98 * d,
+          )
+        )
+          continue
+        if (
+          [upper, lower].every((row) =>
+            [-1, 1].every((sign) => {
+              for (let dx = 1; dx <= 0.92 * d; dx++) if (black(x + dx * sign, row)) return true
+              return false
+            }),
+          )
+        )
+          return x - 0.43 * d
+      }
+    }
+  }
+
+  function octave(s: Staff, minY = 0) {
     const { x, y, d, end } = s
-    let best = 0,
-      start = 0,
-      stop = 0
-    for (let j = Math.max(0, Math.round(y - 8 * d)); j < y - 2 * d; j++) {
-      let n = 0,
-        first = 0,
-        prev = 0
+    const ranges: { start: number; stop: number }[] = []
+    for (let j = Math.max(Math.ceil(minY), Math.round(y - 8 * d)); j < y - 1.5 * d; j++) {
+      let first = 0,
+        prev = 0,
+        last = 0,
+        count = 0,
+        regular = 0,
+        thin = 0
+      const finish = () => {
+        if (count < 4 || regular < (count - 1) * 0.55 || thin < count * 0.55) return
+        let start = octaveStart(first, j, d)
+        // Finger numbers or a slur may cross the prefix. Accept a
+        // partially obscured 8 only alongside a long run of thin dashes.
+        if (start === undefined && count >= 10 && regular >= count * 0.8) {
+          let text = 0
+          for (let k = 1; k < 4 * d; k++) text += black(first - k, j - 0.45 * d)
+          if (text >= d * 0.13) start = first - 3.7 * d
+        }
+        if (start === undefined) return
+        // Adjacent pixel rows often describe the same printed dashes.
+        const stop = last + 0.12 * d
+        const duplicate = ranges.find((r) => Math.abs(r.start - start) < d)
+        if (duplicate) duplicate.stop = Math.max(duplicate.stop, stop)
+        else ranges.push({ start, stop })
+      }
       for (let i = Math.round(x); i <= end; i++) {
         if (data[(j * w + i) * 4 + 1] > 242) continue
         const l = i
         while (i < end && data[(j * w + i + 1) * 4 + 1] <= 242) i++
         if (i - l < 0.39 * d || i - l > 0.85 * d) continue
         const gap = (l - prev) / d
-        if (Math.abs(gap - 0.91) > 0.32 && Math.abs(gap - 1.82) > 0.21 && Math.abs(gap - 2.73) > 0.24) {
-          n = 0
+        const close = Math.abs(gap - 0.91) <= 0.32
+        if (!count || (!close && Math.abs(gap - 1.82) > 0.21 && Math.abs(gap - 2.73) > 0.24)) {
+          finish()
           first = l
+          count = regular = thin = 0
+        } else if (close) regular++
+        let above = 0,
+          below = 0
+        for (let k = l; k <= i; k++) {
+          above += black(k, j - 0.16 * d)
+          below += black(k, j + 0.16 * d)
         }
-        n++
+        const width = i - l + 1
+        // A neighbouring slur may fill one side while leaving the other clear.
+        if (
+          above + below < 0.28 * width ||
+          (Math.min(above, below) === 0 && Math.max(above, below) > 0.8 * width)
+        )
+          thin++
+        count++
+        last = i
         prev = l
-        if (n >= 6 && n > best) {
-          let text = 0
-          for (let k = 1; k <= 4 * d; k++) text += black(first - k, j - d * 0.45)
-          if (text < d * 0.13) continue
-          best = n
-          start = first - 3.7 * d
-          stop = i + d * 0.4
-        }
       }
+      finish()
     }
-    return { start, stop }
+    return ranges
   }
   return { black, stems, signature, treble, octave }
 }
@@ -758,30 +859,21 @@ function forteTerminal(x: number, y: number, d: number, black: (x: number, y: nu
   return false
 }
 
-// Ledger lines extend beyond both sides of the head. In the gap
-// between staves they identify the parent staff even across the midpoint.
-function ledgers(x: number, y: number, s: Staff, dir: number, black: (x: number, y: number) => number) {
-  const edge = s.y + (dir === 1 ? 4 * s.d : 0)
-  let count = 0
-  for (let k = 1; k <= Math.min(6, ((y - edge) * dir) / s.d + 0.18); k++) {
-    const cy = edge + dir * k * s.d
-    const line = [-0.1, -0.05, 0, 0.05, 0.1].some((v) =>
-      [-0.72, -0.35, 0, 0.35, 0.72].every((u) => black(x + u * s.d, cy + v * s.d)),
-    )
-    if (line) count++
-  }
-  return count
-}
-
 // Both systems may scan the same ledger head. Resolve ownership before
 // timing, taking care not to clip the end of a longer neighbouring system.
 function belongs(n: Note, staffs: Staff[], r: number, black: (x: number, y: number) => number) {
   const prev = staffs[r - 1],
     next = staffs[r + 2]
-  if (prev && n.x >= prev.x && n.x <= prev.end && n.y <= prev.y + 9.35 * prev.d)
-    return !upperSystem(n, prev, staffs[r], black)
-  if (next && n.x >= next.x && n.x <= next.end && n.y >= next.y - 5.35 * next.d)
-    return upperSystem(n, staffs[r + 1], next, black)
+  // A distant neighbour may claim a head only if its own ledger
+  // chain reaches that position. Otherwise retain the nearer staff.
+  if (prev && n.x >= prev.x && n.x <= prev.end && n.y <= prev.y + (4 + outerSteps / 2 + 0.35) * prev.d) {
+    const k = Math.round((2 * (n.y - prev.y)) / prev.d)
+    if (hasLedgerSupport(n.x, n.y, k, prev, black)) return !upperSystem(n, prev, staffs[r], black)
+  }
+  if (next && n.x >= next.x && n.x <= next.end && n.y >= next.y - (outerSteps / 2 + 0.35) * next.d) {
+    const k = Math.round((2 * (n.y - next.y)) / next.d)
+    if (hasLedgerSupport(n.x, n.y, k, next, black)) return upperSystem(n, staffs[r + 1], next, black)
+  }
   return true
 }
 function upperSystem(n: Note, above: Staff, below: Staff, black: (x: number, y: number) => number) {
@@ -809,7 +901,7 @@ function upperSystem(n: Note, above: Staff, below: Staff, black: (x: number, y: 
 function pitchReader(a: Staff, b: Staff, tools: ReturnType<typeof symbols>) {
   const high = [tools.treble(a, false), tools.treble(b, true)]
   const changes = [a, b].map((s) => clefChanges(s, tools.black))
-  const oct = tools.octave(a)
+  const oct = [tools.octave(a), tools.octave(b, a.y + 4 * a.d)]
   const mid = (a.y + 4 * a.d + b.y) / 2
   return (n: Pick<Note, 'x' | 'y'>, key = 0) => {
     let staff = n.y >= mid ? 1 : 0
@@ -822,7 +914,7 @@ function pitchReader(a: Staff, b: Staff, tools: ReturnType<typeof symbols>) {
     const k = Math.round((2 * (n.y - s.y)) / s.d)
     const clef = changes[staff].findLast((c) => c.x < n.x)?.high ?? high[staff]
     const step = (clef ? 10 : -2) - k
-    const octave = !staff && n.x >= oct.start && n.x < oct.stop ? 12 : 0
+    const octave = oct[staff].some((r) => n.x >= r.start && n.x < r.stop) ? 12 : 0
     const natural = midi(step, 0)
     return { staff, natural, octave, pitch: (key ? midi(step, key) : natural) + octave }
   }
