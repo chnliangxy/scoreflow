@@ -59,7 +59,7 @@ test('后续页的第一小节、带尾部休止的开头不压缩', () => {
   assert.equal(opening().read(false)[0].beats, 4)
   assert.equal(opening(true).read()[0].beats, 4)
 })
-test('旧版曲谱只更新首小节，阅读位置跟随原小节，已调整的开头不覆盖', async () => {
+test('旧版曲谱仅在第一页应用弱起，阅读位置跟随原小节，已调整的开头不覆盖', async () => {
   const { w, h, data, read } = opening()
   const bars = read(false)
   const s = {
@@ -73,12 +73,11 @@ test('旧版曲谱只更新首小节，阅读位置跟随原小节，已调整�
     page: 0,
   } as Sheet
   const result = await upgradeRhythm(s, (page, beats, i) => {
-    assert.equal(i, 0)
-    return Promise.resolve(retimePage(data, w, h, page.bars, beats))
+    return Promise.resolve(retimePage(data, w, h, page.bars, beats, i === 0))
   })
   assert.equal(result.pages[0].bars[0].beats, 1)
-  assert.equal(result.pages[0].bars[1], bars[1])
-  assert.equal(result.pages[1], s.pages[1])
+  assert.deepEqual(result.pages[0].bars[1], bars[1])
+  assert.equal(result.pages[1].bars[0].beats, 4)
   assert.equal(result.beat, 2)
   bars[0].notes[0].changed = true
   assert.equal(retimePage(data, w, h, bars, 4).bars[0].beats, 4)

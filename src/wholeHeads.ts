@@ -84,7 +84,14 @@ export function wholeHeads(
   // Three or more touching whole notes can make *both* outer rims
   // continuous. Verify repeated white openings and independent top/bottom
   // rims rather than requiring a neighbouring head with a broken edge.
-  return stackedWholes(pixel, staff, left, right, accepted)
+  // The space between a roll sign and two stacked heads can resemble
+  // another opening. A genuine offset whole head sits a full head away.
+  return stackedWholes(pixel, staff, left, right, accepted).filter(
+    (h) =>
+      ![-1, 1].every((delta) =>
+        accepted.some((o) => o.k === h.k + delta && o.x - h.x > 0.75 * d && o.x - h.x < 1.15 * d),
+      ),
+  )
 }
 
 export function stackedWholes(

@@ -1,7 +1,7 @@
 import { atBeat, timeline, type Page, type Sheet } from './model.ts'
 
-export const rhythmVersion = 11
-export const scanVersion = 3
+export const rhythmVersion = 12
+export const scanVersion = 4
 // The bundled guide has its own revisions. Do not rescan unrelated local PDFs.
 export const guideVersion = 5
 
@@ -60,14 +60,10 @@ function remapBeat(s: Sheet, pages: Page[]) {
 // image cannot be decoded, so a partial conversion never shifts later measures.
 export async function upgradeRhythm(s: Sheet, retime: Retime): Promise<Sheet> {
   if (s.format === 'MusicXML' || (s.rhythmVersion ?? 0) >= rhythmVersion) return s
-  // Version 11 changes only the opening measure. Avoid decoding or
-  // rewriting the rest of a previously up-to-date book.
-  const pickupOnly = s.rhythmVersion === 10 && rhythmVersion === 11
   const pages = s.pages.slice()
   let tempo: number | undefined
   let updated = false
   for (const [i, page] of s.pages.entries()) {
-    if (pickupOnly && i > 0) break
     if (!page.local || !page.bars.length) continue
     try {
       const result = await retime(page, pages[i - 1]?.bars.at(-1)?.beats ?? 4, i)
@@ -76,13 +72,13 @@ export async function upgradeRhythm(s: Sheet, retime: Retime): Promise<Sheet> {
         result.bars.some((b) => !(b.beats > 0 && Number.isFinite(b.beats)))
       )
         return s
-      if (pickupOnly) {
-        const first = result.bars[0]
-        if (first.beats < page.bars[0].beats) pages[i] = { ...page, bars: [first, ...page.bars.slice(1)] }
-        updated = true
-        break
-      }
-      pages[i] = { ...page, bars: result.bars }
+      // Keep edited measures intact, including timing, muted and added
+      // notes. Other measures on the same page can still gain new heads.
+      const bars = result.bars.map((bar, k) => {
+        const old = page.bars[k]
+        return old.notes.some((n) => n.changed || n.added || n.mute) ? old : bar
+      })
+      pages[i] = { ...page, bars }
       if (i === 0) tempo = result.tempo
       updated = true
     } catch {

@@ -111,12 +111,16 @@ export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
       const data = c.getContext('2d')!.getImageData(0, 0, w, h).data
       // Restoring missing heads needs a fresh scan. Preserve manual edits
       // and PDF vector positions when only the raster preview is available.
-      if (
-        page.local === 'image' &&
-        !page.bars.some((b) => b.notes.some((n) => n.changed || n.added || n.mute))
-      ) {
+      if (page.local === 'image') {
         const result = readPage(data, w, h, [], initialBeats, index === 0)
-        if (result.bars.length === page.bars.length) return result
+        if (
+          result.bars.length === page.bars.length &&
+          result.bars.every((bar, k) => {
+            const old = page.bars[k]
+            return old.row === bar.row && Math.abs(old.x - bar.x) < w * 0.01
+          })
+        )
+          return result
       }
       return retimePage(data, w, h, page.bars, initialBeats, index === 0)
     } finally {
