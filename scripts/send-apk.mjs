@@ -16,7 +16,7 @@ if (!lan) throw Error('需要连接到私有 Wi-Fi')
 const address = lan.address
 const subnet = address.slice(0, address.lastIndexOf('.') + 1)
 const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
-const file = `Folio-${version}.apk`
+const file = `ScoreFlow-${version}.apk`
 const data = readFileSync('output/android/' + file)
 const path = '/' + randomBytes(24).toString('hex') + '/' + file
 const ttl = 30 * 60 * 1000
