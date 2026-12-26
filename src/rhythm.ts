@@ -379,3 +379,121 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
     }
   })
 }
+
+// A narrow opening measure can carry only the upbeat. Fit it after the
+// following bars have inherited the printed meter and before resolving ties.
+export function fitPickup(bars: Bar[], upper: number, lower: number, d: number, pixel: Pixel) {
+  const [first, next] = bars
+  if (!first || !next || first.row !== 0 || next.row !== 0 || first.w >= next.w * 0.84 || !first.notes.length)
+    return
+  if (first.notes.some((n) => n.changed || n.added || n.mute || n.grace || n.roll)) return
+  const right = first.x + first.w
+  // A tempo digit above the header can resemble an isolated whole note.
+  const marks = first.notes
+    .map((n) => rhythmMark(n, d, pixel))
+    .filter(
+      ({ n, stem }) =>
+        stem ||
+        n.y > upper - 2 * d ||
+        n.x > first.x + 6 * d ||
+        [-0.1, 0, 0.1].some((offset) =>
+          [-0.6, 0, 0.6].every((u) => pixel(n.x + u * d, upper - d + offset * d)),
+        ),
+    )
+  if (!marks.length) return
+  const last = Math.max(...marks.map((m) => m.n.x))
+  if (right - last > 4 * d) return
+  // Preserve printed rests after the last attack, including a half rest
+  // sitting directly on a line. Ignore the staff rules themselves.
+  for (const top of [upper, lower]) {
+    let wide = 0
+    for (let x = Math.ceil(last + 1.35 * d); x < right - 0.38 * d; x++) {
+      let ink = 0
+      for (let y = Math.round(top); y <= top + 4 * d; y++) {
+        const v = (y - top) / d
+        if (Math.abs(v - Math.round(v)) > 0.15) ink += pixel(x, y)
+      }
+      wide = ink > 0.24 * d ? wide + 1 : 0
+      if (ink > 0.42 * d || wide > 0.55 * d) return
+    }
+  }
+  // Trace beams along their actual slope. At low resolution a staff rule
+  // often touches the second beam, defeating a vertical run count.
+  const connected = new Set<Mark>()
+  for (const m of marks) {
+    const a = m.stem
+    if (!a || m.hollow) continue
+    const other = marks.find((o) => o.stem?.dir === a.dir && o.stem.x > a.x + 1.1 * d)
+    const b = other?.stem
+    if (!other || !b || other.hollow || b.x - a.x > 6 * d || Math.abs(b.tip - a.tip) > 1.5 * d) continue
+    const band = (v: number) => {
+      let hits = 0
+      for (let i = 1; i < 10; i++) {
+        const t = i / 10,
+          x = a.x + (b.x - a.x) * t,
+          y = a.tip + (b.tip - a.tip) * t - a.dir * v * d
+        if (pixel(x, y - 0.09 * d) && pixel(x, y + 0.09 * d)) hits++
+      }
+      return hits >= 7
+    }
+    if (!band(0.25)) continue
+    const beams = band(0.99) || band(0.94) ? 2 : 1
+    for (const mark of [m, other]) {
+      connected.add(mark)
+      if (mark.beams < beams) {
+        mark.beams = beams
+        mark.duration = (mark.dot ? 1.5 : 1) / 2 ** beams
+      }
+    }
+  }
+  const heads = marks.filter(
+    (m) =>
+      connected.has(m) ||
+      !m.stem ||
+      !connected.size ||
+      ![...connected].some(
+        (o) =>
+          o.stem!.dir !== m.stem!.dir &&
+          Math.abs(o.stem!.x - m.stem!.x) < 0.2 * d &&
+          Math.abs(o.stem!.tip - m.n.y) < 0.8 * d &&
+          Math.abs(m.stem!.tip - o.n.y) < 0.8 * d,
+      ),
+  )
+  const times = new Map<number, number>()
+  for (const m of heads) times.set(m.n.t, Math.min(times.get(m.n.t) ?? Infinity, m.duration))
+  const starts = new Map<number, number>()
+  let length = 0,
+    end = 0
+  for (const [at, duration] of [...times].sort(([a], [b]) => a - b)) {
+    starts.set(at, length)
+    length += duration
+  }
+  for (const m of heads) end = Math.max(end, starts.get(m.n.t)! + m.duration)
+  if (end > first.beats * 0.75 || end > length + 0.01) return
+  // A sixteenth rest has two bulbs and a descending tail. Only look
+  // immediately before the first head on its own staff.
+  const n = heads[0].n,
+    top = n.y < (upper + 4 * d + lower) / 2 ? upper : lower
+  let rest = 0
+  for (let x = Math.round(n.x - 4 * d); x < n.x - 1.25 * d; x++) {
+    if (x < first.x + 0.5 * d) continue
+    const hit = (u: number, v: number) => pixel(x + u * d, top + v * d)
+    if (
+      [1.4, 1.6].every((v) => hit(0, v) && hit(0.14, v)) &&
+      hit(0.55, 1.72) &&
+      hit(0.38, 2.31) &&
+      !hit(-0.56, 1.5)
+    ) {
+      if (hit(-0.26, 2.45) && hit(-0.26, 2.58) && [0, 0.1, 0.2, 0.3].some((u) => hit(u, 3.28))) rest = 0.25
+      else if (hit(0.12, 2.66)) rest = 0.5
+      if (rest === 0.25) break
+    }
+  }
+  if (end + rest >= first.beats) return
+  first.beats = end + rest
+  first.notes = heads.map(({ n, duration }) => {
+    n.t = rest + starts.get(n.t)!
+    n.d = duration
+    return n
+  })
+}

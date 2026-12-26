@@ -1,7 +1,7 @@
 import { atBeat, timeline, type Page, type Sheet } from './model.ts'
 
-export const rhythmVersion = 9
-export const scanVersion = 2
+export const rhythmVersion = 13
+export const scanVersion = 4
 // The bundled guide has its own revisions. Do not rescan unrelated local PDFs.
 export const guideVersion = 5
 
@@ -72,7 +72,13 @@ export async function upgradeRhythm(s: Sheet, retime: Retime): Promise<Sheet> {
         result.bars.some((b) => !(b.beats > 0 && Number.isFinite(b.beats)))
       )
         return s
-      pages[i] = { ...page, bars: result.bars }
+      // Keep edited measures intact, including timing, muted and added
+      // notes. Other measures on the same page can still gain new heads.
+      const bars = result.bars.map((bar, k) => {
+        const old = page.bars[k]
+        return old.notes.some((n) => n.changed || n.added || n.mute) ? old : bar
+      })
+      pages[i] = { ...page, bars }
       if (i === 0) tempo = result.tempo
       updated = true
     } catch {

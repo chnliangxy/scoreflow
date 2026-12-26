@@ -5,7 +5,10 @@ import { strFromU8, unzipSync } from 'fflate'
 import { clamp, type Page, type Note } from './model'
 const engine = factory()
 
-export async function readMusic(file: File) {
+export async function readMusic(
+  file: File,
+  performanceNotes?: Map<string, import('./midiFile').PerformanceNote>,
+) {
   let data = ''
   if (file.name.toLowerCase().endsWith('.mxl')) {
     const archive = unzipSync(new Uint8Array(await file.arrayBuffer()), {
@@ -86,12 +89,13 @@ export async function readMusic(file: File) {
             notes: Note[] = []
           for (const el of measure.querySelectorAll('g.note')) {
             const box = (el.querySelector('.notehead') || el).getBoundingClientRect()
-            const m = tool.getMIDIValuesForElement(el.id).pitch
-            if (!m || !onset.has(el.id)) continue
+            const original = performanceNotes?.get(el.id)
+            const m = original?.m ?? tool.getMIDIValuesForElement(el.id).pitch
+            if (!original && (!m || !onset.has(el.id))) continue
             notes.push({
               m,
-              t: onset.get(el.id)!,
-              d: Math.max(0.1, (off.get(el.id) ?? 0) - (off.get('on' + el.id) ?? 0)),
+              t: original?.t ?? onset.get(el.id)!,
+              d: original?.d ?? Math.max(0.1, (off.get(el.id) ?? 0) - (off.get('on' + el.id) ?? 0)),
               headW: box.width,
               headH: box.height,
               x: box.x + box.width / 2 - frame.x,
@@ -112,6 +116,11 @@ export async function readMusic(file: File) {
       const image = new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' })
       pages.push({ w: 2100, h: 2970, image, ink: [], bars })
     }
+    if (
+      performanceNotes &&
+      pages.flatMap((p) => p.bars).reduce((sum, b) => sum + b.notes.length, 0) !== performanceNotes.size
+    )
+      throw Error('MIDI 排版未能保留所有音符')
     return { pages, title, author, bpm }
   } finally {
     host.remove()

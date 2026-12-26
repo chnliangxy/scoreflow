@@ -1363,10 +1363,6 @@ h2 span {
   }
 }
 
-.reader .retryPages {
-  white-space: normal;
-  color: #945122;
-}
 .noteMask {
   padding: 10px;
   background: #14262038;
@@ -1569,4 +1565,159 @@ dialog.batch {
 }
 .batchWarning {
   color: #a24922;
+}
+.imageOrder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+.imageOrder span {
+  flex: 1;
+}
+.imageOrder button {
+  font-size: 18px;
+  width: 38px;
+  background: var(--pale);
+}
+
+.reader .popover.options {
+  --option-gap: 8px;
+  padding: 10px clamp(10px, 2vw, 24px);
+  background: #f3f7f5;
+  max-height: 55dvh;
+  overflow-y: auto;
+  align-items: flex-start;
+  flex: none;
+}
+.optionGrid {
+  display: grid;
+  width: min(100%, 880px);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--option-gap);
+  font-size: 14px;
+  font-weight: 500;
+}
+.optionGrid > * {
+  min-height: 46px;
+  background: white;
+  border: 1px solid #dbe5e0;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  gap: 8px;
+  font-size: inherit;
+}
+.optionGrid button svg {
+  width: 18px;
+  height: 18px;
+}
+.optionGrid .zoomGroup {
+  padding: 0;
+  gap: 0;
+  font-variant-numeric: tabular-nums;
+}
+.zoomGroup button {
+  padding: 0;
+  font-weight: 600;
+  font-size: 14px;
+}
+.zoomGroup button:nth-child(2) {
+  flex: 1;
+}
+.turnDirection {
+  position: relative;
+  justify-content: space-between;
+  white-space: nowrap;
+}
+.turnDirection span {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--green);
+  font-weight: 600;
+}
+.turnDirection select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  cursor: pointer;
+}
+.turnDirection:focus-within {
+  outline: 2px solid var(--green);
+}
+.optionGrid [aria-pressed] {
+  justify-content: flex-start;
+}
+.optionGrid [aria-pressed]::after {
+  content: '';
+  margin-left: auto;
+  width: 30px;
+  height: 18px;
+  border-radius: 10px;
+  background: radial-gradient(circle at 9px center, white 6px, transparent 7px) #bccbc5;
+  flex: none;
+}
+.optionGrid [aria-pressed='true'] {
+  border-color: #b3d6cb;
+  background: #e3f2ed;
+  color: var(--green);
+}
+.optionGrid [aria-pressed='true']::after {
+  background: radial-gradient(circle at 21px center, white 6px, transparent 7px) var(--green);
+}
+.optionGrid .finishOptions {
+  color: white;
+  background: var(--green);
+  border-color: var(--green);
+  font-weight: 600;
+}
+.optionGrid .finishOptions:hover {
+  background: #104a43;
+}
+.optionGrid .retryPages {
+  grid-column: 1/-1;
+  color: #895226;
+  background: #fff8ec;
+  border-color: #eedcc1;
+}
+.retryPages span {
+  white-space: normal;
+  text-align: left;
+  margin-right: auto;
+}
+.singlePageOptions .turnDirection {
+  grid-column: span 2;
+}
+@media (max-width: 659px) {
+  .optionGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .singlePageOptions .turnDirection {
+    grid-column: auto;
+  }
+  .singlePageOptions .finishOptions {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 739px) {
+  .optionGrid {
+    font-size: 13px;
+  }
+  .optionGrid > * {
+    padding: 0 10px;
+    gap: 6px;
+  }
+}
+@media (max-width: 359px), (max-height: 480px) {
+  .reader .popover.options {
+    --option-gap: 6px;
+    padding: 6px 8px;
+  }
+  .optionGrid > * {
+    padding: 0 7px;
+    gap: 4px;
+  }
 }

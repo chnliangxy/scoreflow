@@ -186,7 +186,7 @@ function App() {
           <input
             type="file"
             multiple
-            accept=".pdf,.jpg,.jpeg,.webp,.png,.musicxml,.xml,.mxl"
+            accept=".pdf,.jpg,.jpeg,.webp,.png,.musicxml,.xml,.mxl,.mid,.midi"
             ref={file}
             hidden
             onChange={(e) => {
@@ -198,7 +198,7 @@ function App() {
           />
         </div>
         <div className="batchHint">
-          <small>导入时可多选文件，批量识谱</small>
+          <small>多选图片可合成一份曲谱</small>
           {visible.some(missingPages) && (
             <button onClick={() => setBatch(visible.filter(missingPages))}>批量补识别</button>
           )}
@@ -295,14 +295,16 @@ function App() {
             </p>
           </div>
         )}
-        <p className="fileHint">支持 PDF、图片和 MusicXML</p>
+        <p className="fileHint">支持 PDF、图片、MusicXML 和 MIDI</p>
       </main>
       {!!batch.length && (
         <BatchDialog
           jobs={batch}
           folder={tab.startsWith('folder:') ? tab.slice(7) : ''}
-          saved={(s) => {
-            setScores((prev) => [s, ...prev.filter((item) => item.id !== s.id)])
+          saved={(updates) => {
+            const ids = new Set(updates.map((s) => s.id))
+            setScores((prev) => [...updates, ...prev.filter((item) => !ids.has(item.id))])
+            const s = updates[0]
             if (!('id' in batch[0])) go(s.folder ? 'folder:' + s.folder : '全部曲谱')
           }}
           close={() => setBatch([])}
