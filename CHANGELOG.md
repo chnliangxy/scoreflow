@@ -2,6 +2,11 @@
 
 [返回项目首页](README.md) · [下载最新 Android 版](https://github.com/chnliangxy/scoreflow/releases/latest)
 
+## 0.2.6 八度记号识别
+
+- 上下谱表分别识别 8va，同一行内的多段升八度标记各自生效，虚线结束后恢复原音。
+- 改善连线穿过八度标记时的识别，减少将文字、谱面编号和密集音符误判为八度标记的情况。
+
 ## [0.2.5](https://github.com/chnliangxy/scoreflow/releases/tag/v0.2.5) 延音识别与播放
 
 - 改善浅弧线、灰色空心符头和密集和弦中续音的识别，减少跨小节、换行和翻页时重复起音的情况。
