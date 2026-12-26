@@ -178,8 +178,9 @@ export async function importScore(file: File, progress: (msg: string) => void, s
     progress('正在读取 PDF 文件')
     const data = await file.arrayBuffer()
     progress('正在解析 PDF')
-    const doc = await pdf.getDocument({ data }).promise
+    const task = pdf.getDocument({ data })
     try {
+      const doc = await task.promise
       if (doc.numPages > 100) throw Error('单次最多导入 100 页，请拆分文件')
       if (preset) {
         title = 'River Flows in You'
@@ -210,7 +211,7 @@ export async function importScore(file: File, progress: (msg: string) => void, s
         }
       }
     } finally {
-      await doc.destroy()
+      await task.destroy()
     }
   } else if (ext && ['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
     format = '图片'
@@ -252,7 +253,7 @@ export async function importScore(file: File, progress: (msg: string) => void, s
     source: file,
   }
 }
-async function scanImage(p: Page, initialBeats: number) {
+export async function scanImage(p: Page, initialBeats: number) {
   const c = paper(p.w, p.h)
   try {
     await drawImage(p.image, c)
