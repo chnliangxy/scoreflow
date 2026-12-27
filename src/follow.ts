@@ -153,7 +153,7 @@ export class PianoFollower extends Follower {
       const bass: number[] = []
       const suppressed = new Set<number>()
       for (const { m } of this.matcher.upcoming) {
-        if (m < 28 || m >= 60 || this.bassOnsets.has(m)) continue
+        if (m < 21 || m >= 60 || this.bassOnsets.has(m)) continue
         if (!this.bassAttack(m)) continue
         this.bassOnsets.set(m, first.t)
         bass.push(m)
@@ -192,13 +192,15 @@ export class PianoFollower extends Follower {
     const earlier = this.history.filter((f) => this.queue[0].t - f.t >= 0.09)
     for (const start of [0, 1]) {
       const aligned = frames.filter((values) => values.slice(start, start + 3).every((db) => db > -128))
-      if (aligned.length < Math.min(3, this.queue.length - 1)) continue
+      if (aligned[0] !== frames[0] || aligned.length < Math.min(3, this.queue.length - 1)) continue
       let rising = 0
       for (let i = start; i < start + 3; i++) {
         const db = aligned.map((f) => f[i])
         const peak = Math.max(...db)
         const prior = Math.max(-100, ...earlier.map((f) => f.bands[partials[i]]))
-        if (peak >= -60 && peak - prior >= 6 && peak - Math.min(...db) >= 0.5) rising++
+        // Without a measured baseline, a falling envelope alone is not an onset.
+        const onset = peak - db[0] >= 0.5 || (earlier.length > 0 && db[0] - prior >= 6)
+        if (onset && peak >= -60 && peak - prior >= 6 && peak - Math.min(...db) >= 0.5) rising++
       }
       if (rising >= 2) return true
     }
@@ -230,6 +232,11 @@ export class PianoFollower extends Follower {
     const prior = this.history.filter((f) => this.queue[0].t - f.t >= 0.09).map((f) => f.bands[p.m])
     const rise = prior.length < 2 ? 100 : attack - prior.reduce((a, b) => a + b, 0) / prior.length
     if (attack < -72 || (attack < -55 && rise < 14) || (attack < -59 && rise < 17)) return false
+    const db = series.map((v) => v.db)
+    const swing = attack - Math.min(...db)
+    if (swing < 0.4) return false
+    // At startup or after seeking, a tail may already be sounding in the first frame.
+    if (!prior.length && attack <= p.db && this.history.every((f) => f.bands[p.m] >= attack)) return false
     // A weak bass fundamental can be confirmed by two stable partials.
     if (p.m < 65 && this.partial(p.m + 12) && this.partial(p.m + 19)) return true
     const sparse = following && this.queue.length === 3 && this.queue[2].t - this.queue[0].t > 0.1
@@ -239,9 +246,7 @@ export class PianoFollower extends Follower {
     const center = cents.reduce((a, b) => a + b, 0) / cents.length
     const drift = Math.max(...cents) - Math.min(...cents)
     const share = Math.max(...series.filter((t) => t.db >= attack - 4).map((v) => v.share))
-    const db = series.map((v) => v.db)
     const decay = attack - db[db.length - 1]
-    const swing = attack - Math.min(...db)
     const tail = cents.slice(1)
     const wobble = Math.max(...tail) - Math.min(...tail)
     if (
@@ -250,7 +255,6 @@ export class PianoFollower extends Follower {
       Math.abs(center) < 23 &&
       drift < 32 &&
       share > -13 &&
-      swing >= 0.4 &&
       decay < 14 &&
       rise >= 6
     )
@@ -269,7 +273,7 @@ export class PianoFollower extends Follower {
       )
     }
     if (attack < -55 && (Math.abs(center) > 11 || decay > 10)) return false
-    if (Math.abs(center) > 20 || share < -11 || decay > 13 || swing < 0.4) return false
+    if (Math.abs(center) > 20 || share < -11 || decay > 13) return false
     // A short tuning transient at the hammer strike is common. Keep the
     // sustained part close to the key and reject glides and abrupt cutoffs.
     if (Math.abs(center) < 6 && drift < 14 && decay >= 0.5 && decay <= 4) return true

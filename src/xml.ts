@@ -1,9 +1,65 @@
-import { VerovioToolkit } from 'verovio/esm'
-import factory from 'verovio/wasm'
+import type { VerovioToolkit } from 'verovio/esm'
+import { createScoreToolkit } from './scoreEngine.ts'
 import DOMPurify from 'dompurify'
 import { strFromU8, unzipSync } from 'fflate'
-import { clamp, type Page, type Note } from './model'
-const engine = factory()
+import { clamp, type Page, type Note } from './model.ts'
+
+// Verovio emits an attack for every printed notehead, including the destination
+// of a tie. Give just those notes stable IDs when the exporter omitted them.
+function tieStops(xml: Document) {
+  const stops = new Set<string>()
+  let serial = 0
+  for (const mark of xml.querySelectorAll('note > tie[type="stop"], note > notations > tied[type="stop"]')) {
+    const note = mark.closest('note')!
+    if (!note.id) {
+      let id
+      do id = 'sfTie' + ++serial
+      while (xml.getElementById(id))
+      note.id = id
+    }
+    stops.add(note.id)
+  }
+  return { stops, changed: serial > 0 }
+}
+
+export function musicTiming(tool: VerovioToolkit, stops: Set<string>, simpleRepeats: boolean) {
+  const notes = new Map<string, { at: number; t: number; d: number }>()
+  const length = new Map<string, number>()
+  let previous = '',
+    start = 0,
+    at = 0
+  for (const ev of tool.renderToTimemap({ includeMeasures: true, useFractions: true })) {
+    at = ev.qstamp ?? ev.qfrac![0] / ev.qfrac![1]
+    if (ev.measureOn) {
+      if (previous) length.set(previous, at - start)
+      previous = ev.measureOn
+      start = at
+    }
+    for (const id of ev.off ?? []) {
+      const n = notes.get(id)
+      if (n && at > n.at) n.d = at - n.at
+    }
+    for (const id of ev.on ?? []) notes.set(id, { at, t: at - start, d: 0.1 })
+  }
+  if (previous) length.set(previous, at - start)
+  return {
+    note(id: string) {
+      const n = notes.get(id)
+      if (!n) return
+      const m = tool.getMIDIValuesForElement(id).pitch
+      if (m) return { m, t: n.t, d: n.d, tie: stops.has(id) }
+    },
+    measure(id: string) {
+      const attrs = simpleRepeats ? tool.getElementAttr(id) : {}
+      const left = attrs.left === 'rptstart',
+        right = attrs.right === 'rptend'
+      return {
+        beats: length.get(id) || 4,
+        repeat: left && right ? 'BOTH' : left ? 'LEFT' : right ? 'RIGHT' : undefined,
+      }
+    },
+  }
+}
 
 export async function readMusic(
   file: File,
@@ -21,6 +77,11 @@ export async function readMusic(
   } else data = await file.text()
   const xml = new DOMParser().parseFromString(data, 'application/xml')
   if (!xml.querySelector('score-partwise,score-timewise')) throw Error('无法识别此 MusicXML')
+  const { stops, changed } = tieStops(xml)
+  if (changed) data = new XMLSerializer().serializeToString(xml)
+  // The shared timeline supports two passes through a contiguous phrase.
+  const simpleRepeats =
+    !!xml.querySelector('repeat') && !xml.querySelector('ending,repeat[times]:not([times="2"])')
   const title = xml.querySelector('work-title, movement-title')?.textContent ?? ''
   const author = xml.querySelector('creator[type="composer"]')?.textContent ?? ''
   const bpm = clamp(
@@ -28,7 +89,7 @@ export async function readMusic(
     25,
     240,
   )
-  const tool = new VerovioToolkit(await engine)
+  const tool = await createScoreToolkit()
   const host = document.createElement('div')
   host.style.cssText = 'position:fixed;left:-4000px;top:0;width:2100px;height:2970px;visibility:hidden'
   document.body.append(host)
@@ -44,24 +105,7 @@ export async function readMusic(
       footer: 'none',
     })
     if (!tool.loadData(data)) throw Error('无法排版此文件')
-    const times = tool.renderToTimemap({ includeMeasures: true })
-    const onset = new Map<string, number>(),
-      off = new Map<string, number>(),
-      length = new Map<string, number>()
-    let previous = '',
-      start = 0
-    for (const ev of times) {
-      const at = ev.qstamp ?? ev.qfrac![0] / ev.qfrac![1]
-      if (ev.measureOn) {
-        if (previous) length.set(previous, at - start)
-        previous = ev.measureOn
-        start = at
-      }
-      for (const id of ev.on ?? []) onset.set(id, at - start)
-      for (const id of ev.off ?? []) off.set(id, at)
-      for (const id of ev.on ?? []) off.set('on' + id, at)
-    }
-    if (previous) length.set(previous, (times.at(-1)?.qstamp ?? start + 4) - start)
+    const timing = musicTiming(tool, stops, simpleRepeats)
     for (let p = 1; p <= tool.getPageCount(); p++) {
       host.innerHTML = DOMPurify.sanitize(tool.renderToSVG(p), {
         ADD_TAGS: ['use'],
@@ -89,13 +133,10 @@ export async function readMusic(
             notes: Note[] = []
           for (const el of measure.querySelectorAll('g.note')) {
             const box = (el.querySelector('.notehead') || el).getBoundingClientRect()
-            const original = performanceNotes?.get(el.id)
-            const m = original?.m ?? tool.getMIDIValuesForElement(el.id).pitch
-            if (!original && (!m || !onset.has(el.id))) continue
+            const note = performanceNotes?.get(el.id) ?? timing.note(el.id)
+            if (!note) continue
             notes.push({
-              m,
-              t: original?.t ?? onset.get(el.id)!,
-              d: original?.d ?? Math.max(0.1, (off.get(el.id) ?? 0) - (off.get('on' + el.id) ?? 0)),
+              ...note,
               headW: box.width,
               headH: box.height,
               x: box.x + box.width / 2 - frame.x,
@@ -109,7 +150,7 @@ export async function readMusic(
             h: r.height,
             row,
             notes,
-            beats: length.get(measure.id) || 4,
+            ...timing.measure(measure.id),
           })
         }
       })

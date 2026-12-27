@@ -70,6 +70,50 @@ test('C 拍号与单手谱表中的相似符号应区分', () => {
   assert.equal(meter.signature, '4/4')
 })
 
+test('上下谱表的 C 都有贯穿竖线才读作 2/2，每小节仍有四个四分音符', () => {
+  for (const thickness of [1, 3, 5]) {
+    const { ink, print, box } = fixture()
+    for (const { y } of [upper, lower]) print('C', 237, y + 27, 7, 6)
+    const stroke = (y: number) => box(254 - (thickness >> 1), y + 12, thickness, 72)
+    stroke(upper.y)
+    assert.notEqual(readMeter(ink, w, h, upper, lower, 201, 500)?.signature, '2/2')
+    stroke(lower.y)
+    assert.deepEqual(readMeter(ink, w, h, upper, lower, 201, 500), { signature: '2/2', beats: 4, end: 272 })
+  }
+})
+
+test('小号粗体拍号的腰部被谱线遮住时，区分 3、6、8 和 9', () => {
+  const compact: Record<string, string> = {
+    3: '0111110 1110111 0000111 0000111 1110111 0111110',
+    6: '0111110 1110111 1111000 1110111 1110111 0111110',
+    8: '0111110 1100011 0111110 1101111 1100011 0111110',
+    9: '0111110 1110111 1110111 0000111 1110111 0111110',
+  }
+  const a = { ...upper, d: 8, y: 159.5 },
+    b = { ...lower, d: 8, y: 334.5 }
+  for (const n of Object.keys(compact)) {
+    const ink = new Uint8Array(w * h)
+    for (const staff of [a, b]) {
+      const top = Math.round(staff.y)
+      for (let i = 0; i < 5; i++) {
+        const at = (top + 8 * i - 1) * w
+        ink.fill(1, at, at + 2 * w)
+      }
+      for (const [i, digit] of [n, '8'].entries()) {
+        for (const [j, row] of compact[digit].split(' ').entries()) {
+          const y = top + 1 + i * 16 + j * 2 + (j >= 3 ? 2 : 0)
+          for (let k = 0; k < row.length; k++)
+            if (row[k] === '1')
+              for (const r of [y, y + 1]) ink.fill(1, r * w + 220 + 2 * k, r * w + 222 + 2 * k)
+        }
+      }
+    }
+    const meter = readMeter(ink, w, h, a, b, 210, 500)
+    assert.equal(meter?.signature, n + '/8')
+    assert.equal(meter.beats, Number(n) / 2)
+  }
+})
+
 test('速度只从带有音符和等号的谱头读取', () => {
   for (const bpm of [90, 120]) {
     const { ink, box, print } = fixture()

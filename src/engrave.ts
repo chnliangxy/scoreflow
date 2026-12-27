@@ -78,7 +78,7 @@ export function engrave(ctx: Context, bars: Bar[], focus?: Note, ox = 0, oy = 0)
       ellipse(ctx, old.x, old.y, u * (wide ? 0.87 : 0.75), u * 0.55, wide ? 0 : -0.36)
       if (stem && !shared)
         line(ctx, stem.x, old.y, stem.x, stem.tip - stem.dir * u * (mark.beams ? 0.5 : 0), 0.19 * u)
-      if (mark?.dot) ellipse(ctx, old.x + 1.05 * u, old.y, 0.28 * u, 0.28 * u, 0)
+      for (const dot of mark?.dots ?? []) ellipse(ctx, dot.x, dot.y, 0.28 * u, 0.28 * u, 0)
       ctx.strokeStyle = '#191919'
       for (let i = 0; i < 5; i++) {
         const y = top + i * u
@@ -147,8 +147,10 @@ export function engrave(ctx: Context, bars: Bar[], focus?: Note, ox = 0, oy = 0)
             ctx.fill()
           }
       }
-      if ([0.1875, 0.375, 0.75, 1.5, 3, 6].includes(n.d))
-        ellipse(ctx, 1.04, Math.abs(pos - Math.round(pos)) < 0.15 ? -0.45 : 0, 0.16, 0.16, 0)
+      const ratio = n.d / 2 ** Math.floor(Math.log2(n.d))
+      const dots = ratio === 1.75 ? 2 : ratio === 1.5 ? 1 : 0
+      for (let i = 0; i < dots; i++)
+        ellipse(ctx, 1.04 + i * 0.65, Math.abs(pos - Math.round(pos)) < 0.15 ? -0.45 : 0, 0.16, 0.16, 0)
       ctx.restore()
     }
   })

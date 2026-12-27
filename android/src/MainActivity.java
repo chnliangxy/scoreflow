@@ -79,6 +79,13 @@ public final class MainActivity extends Activity {
                 openCallback = callback;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
                 pick.setType("*/*");
+                java.util.ArrayList<String> types = new java.util.ArrayList<>();
+                for (String value : params.getAcceptTypes()) {
+                    for (String type : value.split(",")) {
+                        if (type.trim().contains("/")) types.add(type.trim());
+                    }
+                }
+                if (!types.isEmpty()) pick.putExtra(Intent.EXTRA_MIME_TYPES, types.toArray(new String[0]));
                 pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
                 startActivityForResult(pick, OPEN);
                 return true;

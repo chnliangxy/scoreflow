@@ -1,7 +1,43 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createCanvas } from '@napi-rs/canvas'
+import { readPage } from '../src/localScore.ts'
 import { timeBar } from '../src/rhythm.ts'
 import { timeline, type Bar, type Note } from '../src/model.ts'
+
+test('低分辨率谱线穿过空心符头时，二分音符仍占两拍，实心四分音符占一拍', () => {
+  for (const d of [9, 10]) {
+    const w = 50 * d,
+      h = 30 * d,
+      ctx = createCanvas(w, h).getContext('2d')
+    ctx.fillStyle = 'white'
+    ctx.fillRect(0, 0, w, h)
+    ctx.fillStyle = 'black'
+    for (const x of [10 * d, 16 * d, 22 * d]) {
+      ctx.beginPath()
+      ctx.ellipse(x, 10 * d, 0.64 * d, 0.48 * d, -0.5, 0, 2 * Math.PI)
+      ctx.fill()
+      if (x === 10 * d) {
+        ctx.fillStyle = 'white'
+        ctx.beginPath()
+        ctx.ellipse(x, 10 * d, 0.49 * d, 0.2 * d, -0.5, 0, 2 * Math.PI)
+        ctx.fill()
+        ctx.fillStyle = 'black'
+      }
+      ctx.fillRect(x + 0.5 * d, 6 * d, 0.11 * d, 4 * d)
+    }
+    for (const y of [8 * d, 20 * d]) for (let i = 0; i < 5; i++) ctx.fillRect(d, y + i * d - 1, 48 * d, 2)
+    const { bars } = readPage(ctx.getImageData(0, 0, w, h).data, w, h)
+    assert.deepEqual(
+      bars.flatMap((b) => b.notes.map((n) => [n.t, n.d])),
+      [
+        [0, 2],
+        [2, 1],
+        [3, 1],
+      ],
+    )
+  }
+})
 
 // A dotted eighth and three sixteenths against three regular eighths.
 // Use intentionally non-proportional engraving distances.
@@ -141,4 +177,26 @@ test('上下声部在同一符干轴相接时，同步起奏并保留各声部�
     bar.notes.map((n) => n.d),
     [1, 2, 2],
   )
+})
+
+test('同排双附点延长原时值的四分之三，错行的点不合并', () => {
+  for (const [offset, expected] of [
+    [0, 1.75],
+    [-10, 1.5],
+  ]) {
+    const notes = [50, 80].map((y, i) => ({ x: 40, y, m: 72 - i * 5, t: 0, d: 1 }))
+    const bar: Bar = { x: 0, y: 0, w: 200, h: 300, row: 0, beats: 4, notes }
+    timeBar(bar, 20, 180, (x, y) =>
+      Number(
+        notes.some((n) => Math.abs(x - 40) <= 10 && Math.abs(y - n.y) <= 7) ||
+          (x >= 29 && x <= 31 && y >= 50 && y <= 148) ||
+          (Math.abs(x - 61) <= 3 && Math.abs(y - 50) <= 3) ||
+          (Math.abs(x - 74) <= 3 && Math.abs(y - 50 - offset) <= 3),
+      ),
+    )
+    assert.deepEqual(
+      bar.notes.map((n) => n.d),
+      [expected, expected],
+    )
+  }
 })

@@ -90,7 +90,7 @@ function fittedArc(x: number, z: number, y: number, d: number, pixel: Pixel) {
 function splitStack(bar: Bar, prev: Bar | undefined, d: number, grey: (n: Note, d: number) => boolean) {
   const expanded = new Set<Note>()
   const notes = bar.notes.flatMap((n) => {
-    if (n.changed || n.added || n.mute || !grey(n, d)) return [n]
+    if (n.changed || n.added || n.mute || n.writtenAlter !== undefined || !grey(n, d)) return [n]
     const source = n.t ? bar : prev
     if (!source || source.row !== bar.row) return [n]
     const end = n.t || source.beats
@@ -129,6 +129,24 @@ function sameStep(a: Bar, p: Note, b: Bar, n: Note) {
   return Math.abs(step(a, p) - step(b, n)) < 0.28
 }
 
+// The tied attack may itself inherit a sign from earlier in its measure.
+// An unexplained pitch difference alone must never turn a slur into a tie.
+function alteredAttack(bar: Bar, p: Note, d: number) {
+  return (
+    p.tie ||
+    bar.notes.some(
+      (q) =>
+        q.writtenAlter !== undefined &&
+        !q.changed &&
+        !q.added &&
+        !q.mute &&
+        q.t <= p.t &&
+        q.m === p.m &&
+        Math.abs(q.y - p.y) < 0.25 * d,
+    )
+  )
+}
+
 // Pages are scanned independently. Resolve provisional ties only when
 // both adjacent measures are available, before building the timeline.
 export function linkPageTies(prev: Bar | undefined, next: Bar | undefined) {
@@ -141,7 +159,9 @@ export function linkPageTies(prev: Bar | undefined, next: Bar | undefined) {
     })
     const match =
       prior.find((p) => p.m === n.m) ??
-      prior.find((p) => Math.abs(p.m - n.m) === 1 && sameStep(prev, p, next, n))
+      prior.find(
+        (p) => n.writtenAlter === undefined && Math.abs(p.m - n.m) === 1 && sameStep(prev, p, next, n),
+      )
     if (!match) {
       delete n.tie
       continue
@@ -212,9 +232,11 @@ export function markTies(
           const sameRow = source.row === bar.row
           if (sameRow && Math.abs(p.y - n.y) >= d * 0.25) return false
           if (p.m === n.m) return true
-          if (!continuation || p.changed || p.added) return false
+          if (p.changed || p.added || n.writtenAlter !== undefined) return false
           const distance = Math.abs(p.m - n.m)
           const adjacent = Math.abs(p.t + p.d - end) < 0.02
+          if (!continuation)
+            return sameRow && source === prev && adjacent && distance <= 2 && alteredAttack(source, p, d)
           if (!sameRow) return distance === 1 && adjacent && sameStep(source, p, bar, n)
           // A barline resets accidentals, and an octave line can end above a tie.
           return (source === prev && distance <= 2) || (distance % 12 === 0 && adjacent)
@@ -226,7 +248,15 @@ export function markTies(
         n.m = prior.m
         if (!prior.changed && !prior.added) prior.d = end - prior.t
       }
-      if (prior.m !== n.m) continue
+      if (prior.m !== n.m) {
+        // A black head needs a clear tie. Never extend its predecessor
+        // over a rest or let the accidental affect later attacks.
+        if (!continuation && tieArc(prior, n, d, pixel)) {
+          n.m = prior.m
+          n.tie = true
+        }
+        continue
+      }
       const gap = end - prior.t - prior.d
       if (Math.abs(gap) < 0.02 && (shaded || (source.row === bar.row && tieArc(prior, n, d, pixel)))) {
         n.tie = true

@@ -118,7 +118,14 @@ export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
           result.bars.length === page.bars.length &&
           result.bars.every((bar, k) => {
             const old = page.bars[k]
-            return old.row === bar.row && Math.abs(old.x - bar.x) < w * 0.01
+            // Correcting a key signature moves the start of the first
+            // measure. Match its unchanged right barline in that case.
+            const first = page.bars[k - 1]?.row !== old.row
+            return (
+              old.row === bar.row &&
+              (Math.abs(old.x - bar.x) < w * 0.01 ||
+                (first && Math.abs(old.x + old.w - bar.x - bar.w) < w * 0.01))
+            )
           })
         )
           return result
@@ -284,7 +291,9 @@ export async function importScore(
   return {
     rhythmVersion: preset ? guideVersion : rhythmVersion,
     originalBpm: bpm,
-    id: crypto.randomUUID(),
+    id:
+      crypto.randomUUID?.() ??
+      Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join(''),
     title,
     author,
     folder: '',

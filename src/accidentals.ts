@@ -2,6 +2,17 @@ import type { Bar, Note } from './model.ts'
 
 type Pixel = (x: number, y: number) => number
 
+// The stem of a flat ends just below the bowl. Music fonts range from
+// nearly rectangular bowls to narrow, pointed ones. Probe the opening,
+// both shoulders and the outer curve, away from the centre staff line.
+export function flatAt(x: number, y: number, d: number, pixel: Pixel) {
+  const ink = (u: number, v: number) => pixel(x + u * d, y + v * d)
+  if (![-1.4, -1.1, -0.8, -0.5, -0.25, 0, 0.32].every((v) => ink(0, v))) return false
+  if (ink(0, 0.85) || ink(0.32, -0.8) || ink(0.2, -0.17) || ink(0.2, 0.13)) return false
+  if (![-1, 1].every((side) => [0.29, 0.35, 0.41, 0.47, 0.53].some((v) => ink(0.23, side * v)))) return false
+  return [0.41, 0.48, 0.55, 0.62, 0.69].some((u) => ink(u, -0.15) && ink(u, 0.06))
+}
+
 // Look for two narrow uprights and two substantial cross strokes. A grace
 // note's slashed flag can cross its stem but lacks the second upright.
 export function accidental(x: number, y: number, d: number, left: number, pixel: Pixel) {
@@ -15,7 +26,7 @@ export function accidental(x: number, y: number, d: number, left: number, pixel:
         (v) =>
           !ink(0, 0.33 * v) &&
           !ink(0, 0.66 * v) &&
-          [-1, 1].every((u) => ink(u * 0.29, v * 0.29) && ink(u * 0.21, v * 0.22) && ink(u * 0.12, v * 0.11)),
+          [-1, 1].every((u) => ink(u * 0.29, v * 0.29) && ink(u * 0.21, v * 0.22) && ink(u * 0.12, v * 0.12)),
       )
     )
       return 2
@@ -53,14 +64,13 @@ export function accidental(x: number, y: number, d: number, left: number, pixel:
       if (band(-1) && band(1)) return sharp ? 1 : 0
     }
   }
-  // A flat has one tall left stroke and a short closed bowl below
-  // the shoulder. Reject long downward stems, solid heads and flags.
-  for (const a of lines) {
-    if (a.top < 1.43 || a.bottom > 0.8 || x - a.x < 1.15 * d || x - a.x > 1.9 * d) continue
-    const ink = (u: number, v: number) => pixel(a.x + u * d, y + v * d)
-    if (ink(0.24, 0.14) || ink(0.24, -0.14) || ink(0.49, -0.76)) continue
-    if (!ink(0.22, -0.35) || !ink(0.22, 0.31)) continue
-    if ([0.41, 0.48, 0.55, 0.62].some((u) => ink(u, -0.15) && ink(u, 0))) return -1
+  for (const a of lines.reverse()) {
+    if (a.top < 1.4 || a.bottom > 0.8 || x - a.x < 1.15 * d || x - a.x > 1.95 * d) continue
+    if (!flatAt(a.x, y, d, pixel)) continue
+    // A double flat has two independent bowls at the same staff position.
+    for (let u = Math.ceil(Math.max(left + 0.16 * d, a.x - 1.05 * d)); u < a.x - 0.54 * d; u++)
+      if (flatAt(u, y, d, pixel)) return -2
+    return -1
   }
 }
 
@@ -68,16 +78,21 @@ export function applyAccidentals(
   bar: Bar,
   d: number,
   pixel: Pixel,
-  written: (n: Note) => { staff: number; natural: number; octave: number },
+  written: (n: Note) => { staff: number; natural: number; octave: number; pitch?: number },
 ) {
   const changes = new Map<number, number>()
   for (const n of [...bar.notes].sort((a, b) => a.x - b.x)) {
     if (n.added) continue
-    const { staff, natural, octave } = written(n)
+    const { staff, natural, octave, pitch } = written(n)
     const key = staff * 128 + natural
     const sign = accidental(n.x, n.y, d, bar.x, pixel)
-    if (sign !== undefined) changes.set(key, sign)
+    if (sign !== undefined) {
+      n.writtenAlter = sign
+      changes.set(key, sign)
+    } else delete n.writtenAlter
     const alteration = changes.get(key)
-    if (alteration !== undefined && !n.changed) n.m = natural + octave + alteration
+    // Use the current clef and key, even for cached PDF heads. An explicit
+    // alteration replaces the key signature instead of stacking on it.
+    if (!n.changed && !n.mute) n.m = alteration === undefined ? (pitch ?? n.m) : natural + octave + alteration
   }
 }

@@ -1,6 +1,7 @@
 import type { Sheet, Page } from './model'
 
-export type Job = File | Sheet
+import type { ImageGroup } from './importFiles'
+export type Job = File | Sheet | ImageGroup
 type Progress = (message: string) => void
 export function missingPages(s: Sheet) {
   return s.format === 'MusicXML' ? 0 : s.pages.filter((p) => !p.bars.length).length

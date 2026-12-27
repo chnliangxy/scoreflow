@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import 'core-js/actual/array/at.js'
+import 'core-js/actual/array/find-last.js'
+import 'core-js/actual/array/find-last-index.js'
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ArrowDownAZ,
@@ -22,6 +25,8 @@ import { prepareLayout, prepareRhythm, importScore, library, remove, store } fro
 import { needsLayout } from './margins'
 import { Reader } from './Reader'
 import type { Sheet } from './model'
+import { ImportDialog } from './ImportDialog'
+import { sortImages, type ImageGroup } from './importFiles'
 import { BatchDialog } from './BatchDialog'
 import { importError, missingPages, type Job } from './batch'
 import './style.css'
@@ -44,7 +49,7 @@ function App() {
   const [folders, setFolders] = useState<string[]>(() => JSON.parse(localStorage.folders || '[]'))
   const [alphabet, setAlphabet] = useState(false)
   const [batch, setBatch] = useState<Job[]>([])
-  const file = useRef<HTMLInputElement>(null)
+  const [picking, setPicking] = useState(false)
   useEffect(() => {
     library()
       .then(setScores)
@@ -82,7 +87,7 @@ function App() {
     setStatus('')
     setActive({ ...sheet, opened: Date.now() })
   }
-  async function upload(f: File) {
+  async function upload(f: File, group?: ImageGroup) {
     let stage = '正在导入曲谱'
     function progress(message: string) {
       stage = message
@@ -91,7 +96,8 @@ function App() {
     progress(stage)
     setError('')
     try {
-      const s = await importScore(f, progress)
+      const s = await importScore(f, progress, false, undefined, group?.images)
+      if (group) s.title = group.name
       if (tab.startsWith('folder:')) s.folder = tab.slice(7)
       progress('正在保存到曲谱库')
       await store(s)
@@ -179,30 +185,16 @@ function App() {
               onChange={(e) => setSearch(e.target.value)}
             />
           </label>
-          <button className="primary" disabled={!!status} onClick={() => file.current?.click()}>
+          <button className="primary" disabled={!!status} onClick={() => setPicking(true)}>
             <Plus />
             导入曲谱
           </button>
-          <input
-            type="file"
-            multiple
-            accept=".pdf,.jpg,.jpeg,.webp,.png,.musicxml,.xml,.mxl,.mid,.midi"
-            ref={file}
-            hidden
-            onChange={(e) => {
-              const files = Array.from(e.target.files ?? [])
-              e.target.value = ''
-              if (files.length > 1) setBatch(files)
-              else if (files.length) upload(files[0])
-            }}
-          />
         </div>
-        <div className="batchHint">
-          <small>多选图片可合成一份曲谱</small>
-          {visible.some(missingPages) && (
+        {visible.some(missingPages) && (
+          <div className="batchHint">
             <button onClick={() => setBatch(visible.filter(missingPages))}>批量补识别</button>
-          )}
-        </div>
+          </div>
+        )}
         {error && (
           <div className="error" role="alert">
             {error}
@@ -295,11 +287,26 @@ function App() {
             </p>
           </div>
         )}
-        <p className="fileHint">支持 PDF、图片、MusicXML 和 MIDI</p>
       </main>
+      {picking && (
+        <ImportDialog
+          close={() => setPicking(false)}
+          choose={(files, image) => {
+            setPicking(false)
+            setError('')
+            if (image) setBatch([{ name: '', images: sortImages(files) }])
+            else if (files.length > 1) setBatch(files)
+            else upload(files[0])
+          }}
+        />
+      )}
       {!!batch.length && (
         <BatchDialog
           jobs={batch}
+          singleGroup={(group) => {
+            setBatch([])
+            upload(group.images[0], group)
+          }}
           folder={tab.startsWith('folder:') ? tab.slice(7) : ''}
           saved={(updates) => {
             const ids = new Set(updates.map((s) => s.id))

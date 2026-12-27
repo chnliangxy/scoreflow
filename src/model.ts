@@ -11,6 +11,7 @@ export type Note = Point & {
   headH?: number
   roll?: number // Playback delay in beats, preserving the written attack.
   grace?: boolean
+  writtenAlter?: number // Explicit accidental on this head, including a natural (0).
   tie?: boolean
   changed?: boolean
   mute?: boolean

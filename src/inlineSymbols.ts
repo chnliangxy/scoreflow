@@ -1,19 +1,29 @@
+import { accidental, flatAt } from './accidentals.ts'
 import type { Bar, Note } from './model.ts'
 type Pixel = (x: number, y: number) => number
 type Staff = { y: number; d: number }
 
-// The two staves print a key change at the same x, one space lower in bass.
-// Test the two verticals independently: naturals have staggered ends.
-export function inlineKey(left: number, right: number, a: Staff, b: Staff, pixel: Pixel, previous: number) {
-  const d = a.d
+// The bass positions are one space lower, even when the bass clef
+// appears on the upper staff. Normalise both staves to treble positions.
+export function keySignature(
+  left: number,
+  right: number,
+  staves: (Staff & { treble: boolean })[],
+  pixel: Pixel,
+  previous?: number,
+) {
+  const header = previous === undefined
+  const staffs = staves.map(({ y, d, treble }) => ({ y: treble ? y : y + d, d }))
+  const d = staffs[0].d
   const sharp = [0, 1.5, -0.5, 1, 2.5, 0.5, 2],
     flat = [2, 0.5, 2.5, 1, 3, 1.5, 3.5]
   const stop = Math.min(right, left + 18 * d)
+  // Test the two uprights independently. Naturals have staggered ends.
   function pair(at: number, v: number, natural: boolean) {
     const line = (x: number, lo: number, hi: number) =>
-      [a, b].every((s, i) => {
-        const start = Math.round(s.y + (v + i + lo) * s.d),
-          end = Math.round(s.y + (v + i + hi) * s.d)
+      staffs.every((s) => {
+        const start = Math.round(s.y + (v + lo) * s.d),
+          end = Math.round(s.y + (v + hi) * s.d)
         let gaps = 0
         for (let y = start; y <= end; y++) if (!pixel(x, y)) gaps++
         return gaps <= Math.floor(0.12 * (end - start + 1))
@@ -25,11 +35,9 @@ export function inlineKey(left: number, right: number, a: Staff, b: Staff, pixel
         if (natural && (line(x, 0.94, 1.28) || line(u, -1.28, -0.94))) continue
         if (!natural && line(x, -1.9, 1.9)) continue
         if (
-          ![a, b].every((s, i) =>
+          !staffs.every((s) =>
             [-1, 1].every((sign) =>
-              [0.33, 0.46, 0.58, 0.67].some((offset) =>
-                pixel((x + u) / 2, s.y + (v + i + sign * offset) * s.d),
-              ),
+              [0.33, 0.46, 0.58, 0.67].some((offset) => pixel((x + u) / 2, s.y + (v + sign * offset) * s.d)),
             ),
           )
         )
@@ -38,14 +46,15 @@ export function inlineKey(left: number, right: number, a: Staff, b: Staff, pixel
       }
     }
   }
-  let at = left + d * 0.28,
+  let at = left + d * (header ? 3.7 : 0.28),
     cancel = 0
-  const old = previous > 0 ? sharp : flat
-  for (const v of old) {
-    const x = pair(at, v, true)
-    if (!x) break
-    cancel++
-    at = x + d * 0.28
+  if (!header) {
+    for (const v of previous > 0 ? sharp : flat) {
+      const x = pair(at, v, true)
+      if (!x) break
+      cancel++
+      at = x + d * 0.28
+    }
   }
   let count = 0
   for (const v of sharp) {
@@ -58,20 +67,7 @@ export function inlineKey(left: number, right: number, a: Staff, b: Staff, pixel
     for (const v of flat) {
       let found = false
       for (let x = Math.round(at); x < Math.min(stop, at + d * 1.4); x++) {
-        if (
-          ![a, b].every((s, i) => {
-            const ink = (dx: number, dy: number) => pixel(x + dx * d, s.y + (v + i + dy) * s.d)
-            return (
-              [-1.6, -1.3, -0.9, -0.6, -0.3, 0.28].every((y) => ink(0, y)) &&
-              !ink(0, 0.85) &&
-              !ink(0.26, -0.84) &&
-              ink(0.26, -0.32) &&
-              ink(0.26, 0.32) &&
-              [0.42, 0.54, 0.64].some((u) => ink(u, -0.12) && ink(u, 0.08))
-            )
-          })
-        )
-          continue
+        if (!staffs.every((s) => flatAt(x, s.y + v * s.d, s.d, pixel))) continue
         at = x + 0.84 * d
         count--
         found = true
@@ -81,18 +77,12 @@ export function inlineKey(left: number, right: number, a: Staff, b: Staff, pixel
     }
   }
   if ((!count && !cancel) || (!cancel && Math.abs(count) === 1 && previous === count)) return
-  return { count, end: at + 0.17 * d }
+  return { count, end: at + (header && count > 0 ? 0.27 : 0.17) * d }
 }
 
 // A slashed grace has a small solid head, a short stem and crossing diagonal
 // strokes. Anchor it to the following note so flags and fingerings stay out.
-export function graceHeads(
-  bar: Bar,
-  a: Staff,
-  b: Staff,
-  pixel: Pixel,
-  pitch: (pt: { x: number; y: number }) => number,
-) {
+export function graceHeads(bar: Bar, a: Staff, b: Staff, pixel: Pixel) {
   const mid = (a.y + 4 * a.d + b.y) / 2
   const result: { grace: Note; anchor: Note }[] = []
   for (const anchor of bar.notes) {
@@ -133,11 +123,15 @@ export function graceHeads(
           )
             continue
           if (!near(0.2, 0.55) || ![0.85, 1, 1.15, 1.3].some((t) => near(0.52, t))) continue
+          // A crossbar and upright of a sharp can look like a grace
+          // head and stem. Do not use the same ink for both symbols.
+          if (anchor.x - x < 1.9 * d && accidental(anchor.x, anchor.y, d, bar.x, pixel) !== undefined)
+            continue
           result.push({
             grace: {
               x,
               y,
-              m: pitch({ x, y }),
+              m: 0,
               t: 0,
               d: 0.125,
               headW: d * 0.68,

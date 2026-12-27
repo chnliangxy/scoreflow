@@ -133,6 +133,23 @@ export function readMeter(
     // Aligned stems or vertically offset chords can share a horizontal span
     // but seldom make the same silhouette on the two staves.
     if (upperInk < 0.7 * d * d || both < upperInk * 0.79) continue
+    // A cut-time C has a thin central stroke extending beyond its bowl.
+    // Verify it on both staves, then mask it to compare the C itself.
+    if (outer < 0.28 * d * d) {
+      const crosses = (x: number, s: Staff) => {
+        for (let j = Math.ceil(s.y + 0.85 * s.d); j <= s.y + 3.15 * s.d; j++)
+          if (!ink[j * w + x]) return false
+        return true
+      }
+      const stroke = new Set<number>()
+      const inset = Math.ceil((r - l) * 0.36)
+      for (let x = l + inset; x <= r - inset; x++) if (crosses(x, upper) && crosses(x, lower)) stroke.add(x)
+      if (stroke.size && stroke.size <= d * 0.25) {
+        const outline: Pixel = (x, y) => (stroke.has(x) ? -1 : a(x, y))
+        if (symbol(outline, l, r, y, bottom, d * 1.45, 'C0') === 'C')
+          return { beats: 4, end: r + 1, signature: '2/2' }
+      }
+    }
     if (outer < 0.05 * d * d) {
       if (symbol(a, l, r, y, bottom, d * 1.45, 'C0') === 'C')
         return { beats: 4, end: r + 1, signature: '4/4' }
@@ -159,7 +176,25 @@ export function readMeter(
           return '1'
         return symbol(a, u + l, v + l, top, last, d * 1.25, choices)
       }
-      if (x1 - x0 <= d * 1.8) return read(x0, x1, denominator ? '248' : '123456789')
+      if (x1 - x0 <= d * 1.8) {
+        const digit = read(x0, x1, denominator ? '248' : '123456789')
+        // On small scans the staff rule erases the centre row of the mask.
+        // Inspect the sides of the upper loop just above the rule: 3 opens
+        // left, 6 opens right, and 9 retains a heavy stroke on both sides.
+        if (denominator || d < 8 || d > 12 || (digit !== '8' && digit !== '3')) return digit
+        const row = Math.floor(upper.y + 0.9 * d)
+        const width = x1 - x0 + 1
+        let left = 0,
+          right = 0
+        for (let i = 0; i < Math.round(0.36 * width); i++) {
+          left += a(l + x0 + i, row)
+          right += a(l + x1 - i, row)
+        }
+        if (digit === '8' && !left && right > 0.2 * width) return '3'
+        if (digit === '8' && left > 0.26 * width && right <= 1) return '6'
+        if (digit === '3' && left > 0.26 * width && right > 0.26 * width) return '9'
+        return digit
+      }
       let cut = x0 + Math.ceil((x1 - x0) * 0.31)
       // Split joined numerals at the valley of the column projection.
       for (let x = cut + 1; x < x0 + (x1 - x0) * 0.69; x++)

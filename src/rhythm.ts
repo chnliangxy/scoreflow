@@ -66,13 +66,14 @@ function beamCount(stem: Stem, d: number, pixel: Pixel) {
 
 // A dot has blank space around it. Check for a small isolated component
 // beside the note, including the adjacent space for a head on a staff line.
-function dotted(n: Note, d: number, pixel: Pixel) {
+function findDots(n: Note, d: number, pixel: Pixel) {
   for (const dy of [0, -0.5, 0.5]) {
     const y = Math.round(n.y + d * dy)
-    for (let x = Math.round(n.x + 0.71 * d); x <= n.x + 1.46 * d; x++) {
+    const dots: { x: number; y: number }[] = []
+    for (let x = Math.round(n.x + 0.71 * d); x <= (dots.length ? dots[0].x + 0.8 * d : n.x + 1.46 * d); x++) {
       if (!pixel(x, y)) continue
       const start = x
-      while (x < n.x + 1.9 * d && pixel(x + 1, y)) x++
+      while (x < n.x + 3 * d && pixel(x + 1, y)) x++
       if (x - start + 1 < d * 0.24 || x - start + 1 > d * 0.54) continue
       const mid = (x + start) / 2
       let up = y,
@@ -86,20 +87,35 @@ function dotted(n: Note, d: number, pixel: Pixel) {
         const theta = (a * Math.PI) / 8
         border += pixel(mid + 0.3 * d * Math.cos(theta), cy + 0.3 * d * Math.sin(theta))
       }
-      if (border <= 1) return true
+      if (border > 1) continue
+      const first = dots[0]
+      if (first && (mid - first.x < 0.48 * d || mid - first.x > d || Math.abs(cy - first.y) > 0.14 * d))
+        continue
+      dots.push({ x: mid, y: cy })
+      if (dots.length === 2) return dots
     }
+    if (dots.length) return dots
   }
-  return false
+  return []
+}
+
+function dotFactor(count: number) {
+  return count === 2 ? 1.75 : count === 1 ? 1.5 : 1
 }
 
 export function rhythmMark(n: Note, d: number, pixel: Pixel) {
   const whole = (n.headW ?? 0) > 1.4 * d
   const stem = whole ? undefined : stemOf(n, d, pixel)
-  const hollow = whole || (!pixel(n.x - 0.14 * d, n.y + 0.1 * d) && !pixel(n.x + 0.14 * d, n.y - 0.1 * d))
+  // A staff or ledger line can fill the innermost samples at scan resolution.
+  // Check both sides of the slanted opening a little farther out as well.
+  const hollow =
+    whole ||
+    (!pixel(n.x - 0.14 * d, n.y + 0.1 * d) && !pixel(n.x + 0.14 * d, n.y - 0.1 * d)) ||
+    (!pixel(n.x - 0.2 * d, n.y + 0.14 * d) && !pixel(n.x + 0.2 * d, n.y - 0.14 * d))
   const beams = stem && !hollow ? beamCount(stem, d, pixel) : 0
-  const dot = dotted(n, d, pixel)
-  const duration = (hollow ? (stem ? 2 : 4) : 1 / 2 ** beams) * (dot ? 1.5 : 1)
-  return { n, stem, beams, dot, hollow, duration }
+  const dots = findDots(n, d, pixel)
+  const duration = (hollow ? (stem ? 2 : 4) : 1 / 2 ** beams) * dotFactor(dots.length)
+  return { n, stem, beams, dots, hollow, duration }
 }
 type Mark = ReturnType<typeof rhythmMark>
 type Column = { x: number; notes: Mark[]; lengths: number[] }
@@ -262,7 +278,7 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
       )
         continue
       if (other && (other.n.changed || other.n.added)) continue
-      m.duration = other?.duration === 3 ? 3 : 2
+      m.duration = 2 * dotFactor(other?.dots.length ?? 0)
       m.beams = 0
       if (other) marks.splice(marks.indexOf(other), 1)
       break
@@ -326,12 +342,10 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
   bar.notes = []
   for (const c of columns) {
     for (const m of c.notes) {
-      if (
-        m.hollow &&
-        !m.stem &&
-        c.notes.some((o) => o.hollow && !o.stem && o.dot && Math.abs(m.n.y - o.n.y) < 5 * d)
-      )
-        m.duration = 6
+      if (m.hollow && !m.stem) {
+        const group = c.notes.filter((o) => o.hollow && !o.stem && Math.abs(m.n.y - o.n.y) < 5 * d)
+        m.duration = 4 * dotFactor(Math.max(...group.map((o) => o.dots.length)))
+      }
       const stem = m.stem
       if (stem) {
         const same = c.notes.filter(
@@ -342,7 +356,8 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
             Math.abs(o.stem.tip - stem.tip) < 0.25 * d,
         )
         if (same.some((o) => o.hollow)) m.duration = 2
-        if (same.some((o) => o.dot)) m.duration = (same.some((o) => o.hollow) ? 2 : 1 / 2 ** m.beams) * 1.5
+        const count = Math.max(...same.map((o) => o.dots.length))
+        if (count) m.duration = (same.some((o) => o.hollow) ? 2 : 1 / 2 ** m.beams) * dotFactor(count)
       }
       let hand = m.n.y >= mid ? 1 : 0
       // A beamed arpeggio can extend past the midpoint between staves.
@@ -442,7 +457,7 @@ export function fitPickup(bars: Bar[], upper: number, lower: number, d: number, 
       connected.add(mark)
       if (mark.beams < beams) {
         mark.beams = beams
-        mark.duration = (mark.dot ? 1.5 : 1) / 2 ** beams
+        mark.duration = dotFactor(mark.dots.length) / 2 ** beams
       }
     }
   }

@@ -1,5 +1,5 @@
 import { outerSteps, hasLedgerSupport, ledgers } from './ledger.ts'
-import { inlineKey, graceHeads } from './inlineSymbols.ts'
+import { keySignature, graceHeads } from './inlineSymbols.ts'
 import { markArpeggios } from './arpeggio.ts'
 import { markTies } from './ties.ts'
 import { clefChanges } from './clefs.ts'
@@ -140,22 +140,27 @@ function setTiming(
   a: Staff,
   b: Staff,
   bar: Bar,
-  written: ReturnType<typeof pitchReader>,
+  reader: ReturnType<typeof pitchReader>,
   key: number,
   signatureEnd = bar.x,
 ) {
-  const meter = readMeter(ink, w, h, a, b, bar.x, bar.x + bar.w)
+  const meter = readMeter(ink, w, h, a, b, signatureEnd, bar.x + bar.w)
   if (meter) {
     bar.signature = meter.signature
     bar.beats = meter.beats
-    bar.notes = bar.notes.filter((n) => n.changed || n.added || n.x > meter.end)
+    bar.notes = bar.notes.filter((n) => n.changed || n.added || n.mute || n.x > meter.end)
   }
+  // Resolve the header before interpreting any pitches. A time-signature
+  // digit (especially 4) can resemble a small inline bass clef.
+  const musicStart = meter?.end ?? signatureEnd
+  reader.excludeSignatures(bar.x, musicStart)
   const pixel = (x: number, y: number) => ink[Math.round(y) * w + Math.round(x)] || 0
   const left = repeatDots(bar.x, 1, a, b, pixel)
   const right = repeatDots(bar.x + bar.w, -1, a, b, pixel)
   if (left || right) bar.repeat = left && right ? 'BOTH' : left ? 'LEFT' : 'RIGHT'
   timeBar(bar, a.d, (a.y + 4 * a.d + b.y) / 2, pixel)
-  const ornaments = graceHeads(bar, a, b, pixel, (pt) => written(pt, key).pitch)
+  const music = { ...bar, x: musicStart }
+  const ornaments = graceHeads(music, a, b, pixel)
   const mid = (a.y + 4 * a.d + b.y) / 2
   for (const { grace, anchor } of ornaments) {
     if (bar.notes.some((n) => n.grace && Math.abs(n.x - grace.x) < 0.6 * a.d)) continue
@@ -176,7 +181,7 @@ function setTiming(
     bar.notes.push(grace)
   }
   bar.notes.sort((l, r) => l.x - r.x)
-  applyAccidentals({ ...bar, x: signatureEnd }, a.d, pixel, written)
+  applyAccidentals(music, a.d, pixel, (n) => reader.written(n, key))
   markArpeggios(bar, a.d, (a.y + 4 * a.d + b.y) / 2, pixel)
 }
 
@@ -258,42 +263,27 @@ export function retimePage(
   const tools = symbols(data, ink, w)
   const tempo = tempoMark(ink, w, h, staffs[0])
   const readers = new Map<number, ReturnType<typeof pitchReader>>()
-  let currentKey = 0,
-    modulated = false
+  let currentKey = 0
   const updated = bars.map((old) => {
     const bar = {
       ...old,
       beats,
       notes: old.notes
-        .filter((n) => outsideTempo(n, tempo))
+        .filter((n) => outsideTempo(n, tempo) && (!n.grace || n.changed || n.added || n.mute))
         .map((n) => ({ ...n }))
         .sort((a, b) => a.x - b.x),
     }
     const a = staffs[2 * bar.row],
       b = staffs[2 * bar.row + 1]
     if (!a || !b || Math.abs(a.y - 2 * a.d - bar.y) > a.d) throw Error('谱行位置已改变')
-    let start = bar.x
-    if (!readers.has(bar.row)) {
-      readers.set(bar.row, pitchReader(a, b, tools))
-      currentKey = tools.signature(a, !tools.treble(a, false)).count
-      modulated = false
-    } else {
-      const change = inlineKey(bar.x, bar.x + bar.w, a, b, tools.black, currentKey)
-      if (change) {
-        currentKey = change.count
-        modulated = true
-        start = change.end
-        bar.notes = bar.notes.filter((n) => n.added || n.changed || n.x > change.end)
-      }
-    }
-    const written = readers.get(bar.row)!
-    for (const n of bar.notes) {
-      if (n.changed || n.added || n.mute) continue
-      const pitch = written(n, currentKey).pitch
-      if (modulated) n.m = pitch
-      // Reapply octave changes once on cached vector pages, retaining
-      // the existing alteration when only the register has changed.
-      else if (Math.abs(Math.abs(pitch - n.m) - 12) <= 2) n.m += Math.sign(pitch - n.m) * 12
+    const first = !readers.has(bar.row)
+    if (first) readers.set(bar.row, pitchReader(a, b, tools))
+    const reader = readers.get(bar.row)!
+    const change = first ? reader.header : reader.keyChange(bar.x, bar.x + bar.w, currentKey)
+    const start = change?.end ?? bar.x
+    if (change) {
+      currentKey = change.count
+      bar.notes = bar.notes.filter((n) => n.added || n.changed || n.mute || n.x >= start)
     }
     // Restore missing stacks in cached vector pages without replacing edited heads.
     for (const staff of [a, b]) {
@@ -311,7 +301,7 @@ export function retimePage(
         bar.notes.push({
           x,
           y,
-          m: written({ x, y }, currentKey).pitch,
+          m: 0,
           t: 0,
           d: 4,
           headW: a.d * 1.52,
@@ -322,7 +312,7 @@ export function retimePage(
     bar.notes = bar.notes.filter(
       (n) => n.changed || n.added || n.mute || belongs(n, staffs, bar.row * 2, tools.black),
     )
-    setTiming(ink, w, h, a, b, bar, written, currentKey, start)
+    setTiming(ink, w, h, a, b, bar, reader, currentKey, start)
     beats = bar.beats
     return bar
   })
@@ -355,7 +345,7 @@ export function readPage(
   const tempo = staffs.length ? tempoMark(ink, w, h, staffs[0]) : undefined
   let vectorHeads = 0
   const tools = symbols(data, ink, w)
-  const { black, stems, signature } = tools
+  const { black, stems } = tools
   const sample = [...Array(16)].map((_, i) => {
     const t = (i * Math.PI) / 8
     return [Math.cos(t) * 0.54 + Math.sin(t) * 0.18, Math.sin(t) * 0.45 - Math.cos(t) * 0.21]
@@ -367,9 +357,10 @@ export function readPage(
     if (Math.abs(b.d - d) > d * 0.13 || b.y - a.y > 26 * d || Math.abs(a.x - b.x) > d * 3)
       return { bars: [], keys, staffs, vectorHeads, tempo: undefined }
 
-    const { count: key, right } = signature(a, !tools.treble(a, false))
+    const reader = pitchReader(a, b, tools)
+    const key = reader.header.count
     keys.push(key)
-    const left = Math.round(a.x + right * d),
+    const left = reader.header.end,
       end = Math.round(a.end)
     const dividers = paths.filter(
       (p) =>
@@ -388,7 +379,7 @@ export function readPage(
     ].sort((u, v) => u - v)
     const cuts = edges.filter((x, i) => i === 0 || x - edges[i - 1] > d * 0.85)
     if (end - cuts.at(-1)! > d * 0.3) cuts.push(end)
-    const written = pitchReader(a, b, tools)
+    // Candidate heads get their pitch once the key and meter of each bar are known.
     const notes: Note[] = []
     for (const s of [a, b]) {
       const lower = s === b
@@ -399,7 +390,7 @@ export function readPage(
         notes.push({
           x,
           y,
-          m: written({ x, y }, key).pitch,
+          m: 0,
           t: 0,
           d: 4,
           headW: d * 1.52,
@@ -491,7 +482,7 @@ export function readPage(
               note: {
                 x,
                 y,
-                m: written({ x, y }, key).pitch,
+                m: 0,
                 t: 0,
                 d: 1,
                 headW: d * 1.08,
@@ -543,7 +534,7 @@ export function readPage(
           heads.push({
             x,
             y,
-            m: written({ x, y }, key).pitch,
+            m: 0,
             t: 0,
             d: 1,
             headW: d * 1.08,
@@ -575,7 +566,7 @@ export function readPage(
             notes.push({
               x,
               y,
-              m: written({ x, y }, key).pitch,
+              m: 0,
               t: 0,
               d: 1,
               headW: d * 0.86,
@@ -641,7 +632,7 @@ export function readPage(
           )
         )
           continue
-        notes.push({ x, y, m: written({ x, y }, key).pitch, t: 0, d: 1, headW: d * 1.08, headH: d * 0.94 })
+        notes.push({ x, y, m: 0, t: 0, d: 1, headW: d * 1.08, headH: d * 0.94 })
       }
       // Up-stem seconds are scanned before the normal head below them.
       for (const n of pending) {
@@ -661,7 +652,7 @@ export function readPage(
       const x = cuts[i - 1],
         width = cuts[i] - x
       if (width < d * 1.25) continue
-      const change = i > 1 ? inlineKey(x, cuts[i], a, b, black, barKey) : undefined
+      const change = i > 1 ? reader.keyChange(x, cuts[i], barKey) : undefined
       if (change) barKey = change.count
       const group = notes
         .filter(
@@ -673,8 +664,7 @@ export function readPage(
         )
         .sort((a, b) => a.x - b.x)
       const bar = { row: r / 2, x, y: a.y - 2 * d, w: width, h: b.y - a.y + 8 * d, beats, notes: group }
-      if (barKey !== key) for (const n of group) n.m = written(n, barKey).pitch
-      setTiming(ink, w, h, a, b, bar, written, barKey, change?.end)
+      setTiming(ink, w, h, a, b, bar, reader, barKey, change?.end)
       beats = bar.beats
       if (!bar.notes.length && width < 6 * d && cuts.length > 2) continue
       bars.push(bar)
@@ -702,33 +692,6 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
       for (let j = a; j <= b; j++) n += ink[j * w + i] || 0
       return n >= (b - a + 1) * ratio
     })
-  }
-  function signature(s: Staff, bass = false) {
-    const { x, y, d } = s
-    const peak = (u: number, v: number, height: number, range: number) =>
-      stems(
-        x + (u - range) * d,
-        x + (u + range) * d,
-        y + (v - height / 2) * d,
-        y + (v + height / 2) * d,
-        0.88,
-      )
-    let count = 0,
-      right = 3.9
-    for (const v of [0, 1.5, -0.5, 1, 2.5, 0.5, 2]) {
-      const pair = peak(4.9 + count, v + (bass ? 1 : 0), 2.55, 0.44)
-      if (pair.length < 2 || pair.at(-1)! - pair[0] < d * 0.2) break
-      right = (pair.at(-1)! - x) / d + 0.55
-      count++
-    }
-    if (!count)
-      for (const v of [2, 0.5, 2.5, 1, 3, 1.5, 3.5]) {
-        const stem = peak(4.5 - count, v - 0.6, 2.35, 0.36)
-        if (!stem.length) break
-        right = (stem[0] - x) / d + 0.94
-        count--
-      }
-    return { count, right }
   }
   // Treble extends both above and below the stave. Bass has two
   // vertically aligned dots in the first two spaces. Blank headers retain
@@ -843,7 +806,7 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
     }
     return ranges
   }
-  return { black, stems, signature, treble, octave }
+  return { black, stems, treble, octave }
 }
 
 function forteTerminal(x: number, y: number, d: number, black: (x: number, y: number) => number) {
@@ -900,10 +863,27 @@ function upperSystem(n: Note, above: Staff, below: Staff, black: (x: number, y: 
 
 function pitchReader(a: Staff, b: Staff, tools: ReturnType<typeof symbols>) {
   const high = [tools.treble(a, false), tools.treble(b, true)]
-  const changes = [a, b].map((s) => clefChanges(s, tools.black))
   const oct = [tools.octave(a), tools.octave(b, a.y + 4 * a.d)]
   const mid = (a.y + 4 * a.d + b.y) / 2
-  return (n: Pick<Note, 'x' | 'y'>, key = 0) => {
+  const staves = [a, b].map((s, i) => ({ ...s, treble: high[i] }))
+  // A faint or missing lower signature need not invalidate a clear upper one.
+  const signature =
+    keySignature(a.x, a.end, staves, tools.black) ?? keySignature(a.x, a.end, [staves[0]], tools.black)
+  const header = { count: signature?.count ?? 0, end: Math.round(signature?.end ?? a.x + 3.9 * a.d) }
+  let changes = [a, b].map((s) => clefChanges(s, tools.black).filter((c) => c.x >= header.end))
+  const excludeSignatures = (left: number, end: number) => {
+    if (end > left) changes = changes.map((list) => list.filter((c) => c.x < left || c.x >= end))
+  }
+  const clefAt = (staff: number, x: number) => changes[staff].findLast((c) => c.x < x)?.high ?? high[staff]
+  const keyChange = (left: number, right: number, previous: number) =>
+    keySignature(
+      left,
+      right,
+      [a, b].map((s, i) => ({ ...s, treble: clefAt(i, left) })),
+      tools.black,
+      previous,
+    )
+  const written = (n: Pick<Note, 'x' | 'y'>, key = 0) => {
     let staff = n.y >= mid ? 1 : 0
     if (n.y > a.y + 5 * a.d && n.y < b.y - b.d) {
       const upper = ledgers(n.x, n.y, a, 1, tools.black),
@@ -912,10 +892,11 @@ function pitchReader(a: Staff, b: Staff, tools: ReturnType<typeof symbols>) {
     }
     const s = staff ? b : a
     const k = Math.round((2 * (n.y - s.y)) / s.d)
-    const clef = changes[staff].findLast((c) => c.x < n.x)?.high ?? high[staff]
+    const clef = clefAt(staff, n.x)
     const step = (clef ? 10 : -2) - k
     const octave = oct[staff].some((r) => n.x >= r.start && n.x < r.stop) ? 12 : 0
     const natural = midi(step, 0)
     return { staff, natural, octave, pitch: (key ? midi(step, key) : natural) + octave }
   }
+  return { written, header, keyChange, excludeSignatures }
 }

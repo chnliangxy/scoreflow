@@ -139,3 +139,40 @@ test('低音 G 基频缺失时跟随共同起音的泛音，后续独立的 G3 �
     melody.map((m) => [m]),
   )
 })
+
+function bassFrames(m: number, frequencies: number[], levels: number[]) {
+  const bar = { beats: 1, notes: [{ x: 1, y: 1, m, t: 0, d: 1 }], x: 0, y: 0, w: 10, h: 10, row: 0 }
+  const { attacks } = timeline([{ bars: [bar] }])
+  const heard: number[][] = []
+  const f = new PianoFollower(attacks, 0, (notes) => heard.push(notes))
+  const hits: number[] = []
+  levels.forEach((db, i) => {
+    const bins = new Float32Array(9000).fill(-114)
+    frequencies.forEach((hz, k) => (bins[hz * 2] = db - 4 * k))
+    const hit = f.frame(bins, 0.5, i / 32)
+    if (hit) hits.push(hit.at)
+  })
+  return { heard, hits }
+}
+test('稳定的谐波背景不显示为按键，也不推进跟谱', () => {
+  assert.deepEqual(bassFrames(55, [196, 392, 588], Array(20).fill(-32)), { heard: [], hits: [] })
+})
+test('从低音余响中开始听音时不推断新的低音起奏', () => {
+  const { hits } = bassFrames(
+    43,
+    [196, 294, 392],
+    Array.from({ length: 18 }, (_, i) => -30 - i * 2),
+  )
+  assert.deepEqual(hits, [])
+})
+test('最低键 A0 基频缺失时需要三个同步泛音，单个八度音不足以推进', () => {
+  const levels = [-60, -46, -35, -30, -33, -35, -37, -39, -42, -45, -48, -51]
+  assert.deepEqual(bassFrames(21, [55, 82.5, 110], levels), { heard: [[21]], hits: [0] })
+  assert.deepEqual(bassFrames(21, [55], levels).hits, [])
+})
+test('录音开始时已在衰减的低音和泛音不当作新按键，静音后快速击键可识别', () => {
+  const tail = Array.from({ length: 18 }, (_, i) => -30 - i * 2)
+  const freqs = [98, 196, 294, 392]
+  assert.deepEqual(bassFrames(43, freqs, tail), { heard: [], hits: [] })
+  assert.deepEqual(bassFrames(43, freqs, [...Array(12).fill(-114), ...tail]), { heard: [[43]], hits: [0] })
+})
