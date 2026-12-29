@@ -4,11 +4,18 @@ import { createCanvas } from '@napi-rs/canvas'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { pdfPaths } from '../src/pdfPaths.ts'
 import { readPage } from '../src/localScore.ts'
-if (process.argv.length < 3) throw Error('请提供本机 PDF 文件路径')
-for (const file of process.argv.slice(2)) {
+import { linkPageTies } from '../src/ties.ts'
+const variations = process.argv[2] === '--variations'
+const compare = process.argv[2] === '--compare'
+if (compare && !process.env.WECHAT_ROOT) throw Error('请指定 WECHAT_ROOT 小程序工程目录')
+const files = process.argv.slice(variations || compare ? 3 : 2)
+if (!files.length) throw Error('请提供本机 PDF 文件路径')
+for (const file of files) {
   const doc = await getDocument({ data: new Uint8Array(await readFile(file)) }).promise
   try {
     const results = []
+    const pages = []
+    let beats = 4
     for (let page = 1; page <= doc.numPages; page++) {
       const p = await doc.getPage(page)
       const base = p.getViewport({ scale: 1 })
@@ -22,9 +29,14 @@ for (const file of process.argv.slice(2)) {
         w,
         h,
         paths,
-        4,
+        beats,
         page === 1,
       )
+      beats = bars.at(-1)?.beats ?? beats
+      if (variations || compare) {
+        linkPageTies(pages.at(-1)?.bars.at(-1), bars[0])
+        pages.push({ bars })
+      }
       const notes = bars.flatMap((b) => b.notes)
       if (
         !notes.length ||
@@ -35,6 +47,11 @@ for (const file of process.argv.slice(2)) {
       p.cleanup()
     }
     console.log(JSON.stringify({ file: basename(file), results }))
+    if (variations || compare) {
+      const { checkVariations, compareScans } = await import('./check-variations.mjs')
+      if (compare) await compareScans(file, pages)
+      else await checkVariations(file, pages)
+    }
   } finally {
     await doc.destroy()
   }

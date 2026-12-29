@@ -2,6 +2,7 @@ import { linkPageTies } from './ties'
 import { engrave } from './engrave'
 import { pdfPaths } from './pdfPaths'
 import { readPage, retimePage, type Shape } from './localScore'
+import { mergeScan } from './scanUpgrade'
 import {
   scanVersion,
   recoverEmpty,
@@ -114,21 +115,9 @@ export async function prepareRhythm(s: Sheet, progress: (msg: string) => void) {
       // and PDF vector positions when only the raster preview is available.
       if (page.local === 'image') {
         const result = readPage(data, w, h, [], initialBeats, index === 0)
-        if (
-          result.bars.length === page.bars.length &&
-          result.bars.every((bar, k) => {
-            const old = page.bars[k]
-            // Correcting a key signature moves the start of the first
-            // measure. Match its unchanged right barline in that case.
-            const first = page.bars[k - 1]?.row !== old.row
-            return (
-              old.row === bar.row &&
-              (Math.abs(old.x - bar.x) < w * 0.01 ||
-                (first && Math.abs(old.x + old.w - bar.x - bar.w) < w * 0.01))
-            )
-          })
-        )
-          return result
+        const bars = mergeScan(page.bars, result.bars, w)
+        if (bars) return { bars, tempo: result.tempo, merged: true }
+        if (result.bars.length > page.bars.length) return { bars: page.bars }
       }
       return retimePage(data, w, h, page.bars, initialBeats, index === 0)
     } finally {

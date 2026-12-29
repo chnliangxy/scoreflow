@@ -25,6 +25,7 @@ export type Bar = Point & {
   signature?: string
   notes: Note[]
   repeat?: string
+  firstEnding?: boolean // one-measure volta ending at a backward repeat
 }
 export type Ink = { color: string; size: number; points: Point[]; label?: string }
 export type Page = {
@@ -110,7 +111,8 @@ export function timeline(pages: Pick<Page, 'bars'>[]) {
     if (bar.repeat === 'LEFT' || bar.repeat === 'BOTH') repeatStart = i
     add(i)
     if (bar.repeat === 'RIGHT' || bar.repeat === 'BOTH') {
-      for (let j = repeatStart; j <= i; j++) add(j)
+      const end = bar.firstEnding && i > repeatStart && i + 1 < original.length ? i : i + 1
+      for (let j = repeatStart; j < end; j++) add(j)
       repeatStart = i + 1
     }
   })

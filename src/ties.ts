@@ -92,7 +92,31 @@ function splitStack(bar: Bar, prev: Bar | undefined, d: number, grey: (n: Note, 
   const notes = bar.notes.flatMap((n) => {
     if (n.changed || n.added || n.mute || n.writtenAlter !== undefined || !grey(n, d)) return [n]
     const source = n.t ? bar : prev
-    if (!source || source.row !== bar.row) return [n]
+    if (!source) return [n]
+    // At a line break the same two grey heads can be detected as just
+    // their midpoint, or as only the lower head. Project from the previous
+    // system and check both positions against the original grey image.
+    if (source.row !== bar.row) {
+      const pair = source.notes
+        .filter(
+          (p) =>
+            !p.mute &&
+            !p.changed &&
+            !p.added &&
+            Math.abs(p.t + p.d - source.beats) < 0.02 &&
+            Math.abs(p.m - n.m) <= 4,
+        )
+        .map((p) => ({ ...n, y: bar.y + (p.y - source.y), m: p.m }))
+        .filter((h) => Math.abs(h.y - n.y) < 1.12 * d && grey(h, d))
+      if (
+        pair.length !== 2 ||
+        Math.abs(Math.abs(pair[0].y - pair[1].y) - d) > 0.12 * d ||
+        pair.some((h) => bar.notes.some((o) => o !== n && o.t === 0 && Math.abs(o.y - h.y) < 0.25 * d))
+      )
+        return [n]
+      for (const h of pair) expanded.add(h)
+      return pair
+    }
     const end = n.t || source.beats
     const near = source.notes.filter(
       (p) => !p.mute && p.t < end && Math.abs(p.t + p.d - end) < 0.02 && Math.abs(p.y - n.y) < 0.68 * d,

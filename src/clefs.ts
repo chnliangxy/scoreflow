@@ -23,6 +23,32 @@ const bass = [
   [20, 5],
   [22, 2, 3],
 ]
+// Larger change clefs have a lower treble hook and wider bass bowl.
+// Keep a separate mask so the whitespace between strokes stays selective.
+const tallTreble = [
+  [-2, 9, 10, 11],
+  [3, 7, 8, 12, 13],
+  [6, 7, 8, 11, 12],
+  [10, 8, 9, 10],
+  [13, 5, 6, 7],
+  [18, 2, 3, 4, 9, 10, 11],
+  [21, 1, 2, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+  [26, 2, 6, 10, 11, 15],
+  [30, 6, 7, 8, 9, 10, 11],
+  [34, 12],
+  [37, 4, 5, 6, 7, 8, 12],
+]
+const wideBass = [
+  [2, 5, 6, 7],
+  [5, 2, 10, 11, 12, 15, 16],
+  [7, 1, 2, 3, 4, 5, 11, 12],
+  [10, 1, 2, 3, 4, 5, 11, 12],
+  [12, 10, 11, 12, 15, 16],
+  [14, 9, 10, 11],
+  [18, 7, 8],
+  [21, 4, 5],
+  [22, 3, 4],
+]
 export function clefChanges(
   s: { x: number; y: number; d: number; end: number },
   pixel: (x: number, y: number) => number,
@@ -32,25 +58,49 @@ export function clefChanges(
   for (const [high, mask] of [
     [true, treble],
     [false, bass],
+    [true, tallTreble],
+    [false, wideBass],
   ] as const) {
     const samples = mask.flatMap(([row, ...cols]) =>
-      Array.from({ length: 15 }, (_, i) => ({ row, i, on: cols.includes(i) })).filter(
-        ({ i, on }) => on || ((high || i < 13) && cols.every((c) => Math.abs(c - i) > 1)),
-      ),
+      Array.from({ length: mask === tallTreble || mask === wideBass ? 17 : 15 }, (_, i) => ({
+        row,
+        i,
+        on: cols.includes(i),
+      })).filter(({ i, on }) => on || ((high || i < 13) && cols.every((c) => Math.abs(c - i) > 1))),
     )
+    const limit = samples.length * 0.18
     let last = -Infinity,
       best = 0
     for (let x = Math.round(s.x + 4 * s.d); x < s.end - 14 * unit; x++)
-      for (const shift of high ? [0] : [0, 0.45, -0.45]) {
+      for (const shift of high && mask === treble ? [0] : [0, 0.45, -0.45]) {
         let errors = 0
         for (const { row, i, on } of samples) {
-          if (
-            Boolean(pixel(x + i * unit, s.y + (row + shift) * unit)) !== on &&
-            ++errors > samples.length * 0.18
-          )
-            break
+          if (Boolean(pixel(x + i * unit, s.y + (row + shift) * unit)) !== on && ++errors > limit) break
         }
-        if (errors > samples.length * 0.18) continue
+        if (errors > limit) continue
+        if (!high) {
+          // A cluster of stems can resemble the bowl, but a bass clef
+          // also has two isolated dots to its right, one per staff space.
+          const wide = mask === wideBass
+          const dots = [-1, 0, 1].some((dx) => {
+            const hit = (row: number) =>
+              pixel(x + (dx + (wide ? 15.5 : 14)) * unit, s.y + (row + shift) * unit)
+            return (
+              [wide ? 5 : 9, wide ? 11 : 13].every((row) => [-0.6, 0, 0.6].some((dy) => hit(row + dy))) &&
+              !hit(wide ? 2 : 5) &&
+              !hit(wide ? 14 : 18)
+            )
+          })
+          if (!dots) continue
+          // A barline through the left edge of a compact bass clef fills
+          // several samples that would be white on an isolated clef.
+          if (
+            mask === bass &&
+            errors > samples.length * 0.14 &&
+            ![0, 1, 2, 3].some((dx) => [3, 6, 18, 22, 27].every((v) => pixel(x + dx * unit, s.y + v * unit)))
+          )
+            continue
+        }
         if (x - last > s.d) {
           best = Infinity
           changes.push({ x, high })
@@ -62,5 +112,7 @@ export function clefChanges(
         last = x
       }
   }
-  return changes.sort((a, b) => a.x - b.x)
+  return changes
+    .sort((a, b) => a.x - b.x)
+    .filter((c, i) => !i || c.high !== changes[i - 1].high || c.x - changes[i - 1].x > s.d)
 }

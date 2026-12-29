@@ -1,3 +1,4 @@
+import { shortRests, restPlan } from './rests.ts'
 import type { Bar, Note } from './model.ts'
 
 type Stem = { x: number; tip: number; dir: number; length: number }
@@ -111,20 +112,121 @@ export function rhythmMark(n: Note, d: number, pixel: Pixel) {
   const hollow =
     whole ||
     (!pixel(n.x - 0.14 * d, n.y + 0.1 * d) && !pixel(n.x + 0.14 * d, n.y - 0.1 * d)) ||
-    (!pixel(n.x - 0.2 * d, n.y + 0.14 * d) && !pixel(n.x + 0.2 * d, n.y - 0.14 * d))
+    (!pixel(n.x - 0.2 * d, n.y + 0.14 * d) && !pixel(n.x + 0.2 * d, n.y - 0.14 * d)) ||
+    // A tie crossing the opening can obscure its centre. Verify that
+    // both ends of the opening are bounded by the heavy outer rim.
+    [-1, 1].every(
+      (sign) =>
+        !pixel(n.x + sign * 0.3 * d, n.y - sign * 0.17 * d) &&
+        !pixel(n.x + sign * 0.25 * d, n.y - sign * 0.205 * d) &&
+        pixel(n.x + sign * 0.2 * d, n.y - sign * 0.36 * d) &&
+        pixel(n.x - sign * 0.42 * d, n.y - sign * 0.1 * d),
+    )
   const beams = stem && !hollow ? beamCount(stem, d, pixel) : 0
   const dots = findDots(n, d, pixel)
   const duration = (hollow ? (stem ? 2 : 4) : 1 / 2 ** beams) * dotFactor(dots.length)
   return { n, stem, beams, dots, hollow, duration }
 }
-type Mark = ReturnType<typeof rhythmMark>
+type Mark = ReturnType<typeof rhythmMark> & { hand?: number; independentTime?: number }
 type Column = { x: number; notes: Mark[]; lengths: number[] }
+
+// Trace ink along the slope, not just at the stem. Ledger lines or the
+// beam of the other hand can merge two strokes at one end of a group.
+function tracedBeam(a: Stem, b: Stem, levels: number, d: number, pixel: Pixel) {
+  const gap = Math.abs(a.x - b.x)
+  if (b.dir !== a.dir || Math.abs(a.tip - b.tip) > 1.4 * d || gap < 1.15 * d || gap > 5 * d) return false
+  for (let j = 0; j < levels; j++) {
+    if (
+      ![0.2, 0.4, 0.6, 0.8].every((t) => {
+        const x = a.x + t * (b.x - a.x),
+          y = a.tip + t * (b.tip - a.tip)
+        // A horizontal staff line may sit at the exact height of a
+        // second beam. Require a band of ink thicker than a staff line.
+        const center = Math.round(y - a.dir * (0.22 + j * 0.74) * d)
+        if (!pixel(x, center)) return false
+        let height = 1
+        for (const sign of [-1, 1]) {
+          for (let k = 1; k <= 0.25 * d && pixel(x, center + sign * k); k++) height++
+        }
+        return height >= 0.21 * d
+      })
+    )
+      return false
+  }
+  return true
+}
+
+function restoreBeams(marks: Mark[], d: number, pixel: Pixel) {
+  for (const a of marks) {
+    const stem = a.stem
+    if (!stem || a.hollow || a.dots.length || a.n.changed || a.n.added) continue
+    // Flags curl to the right. An isolated left stroke near an up-stem
+    // can be part of the tempo text above the first chord.
+    if (
+      a.beams === 1 &&
+      stem.dir === -1 &&
+      !marks.some((o) => o.stem && o.stem.x < stem.x - d && tracedBeam(stem, o.stem, 1, d, pixel)) &&
+      ![0.15, 0.35, 0.55, 0.75, 1].some((v) => pixel(stem.x + 0.32 * d, stem.tip + v * d))
+    ) {
+      a.beams = 0
+      a.duration = 1
+    }
+    for (const b of marks) {
+      if (!b.stem || b.beams < 2 || b.beams <= a.beams || !tracedBeam(stem, b.stem, b.beams, d, pixel))
+        continue
+      // An interrupted secondary beam may stop at the intervening stem.
+      const end = b.stem
+      if (
+        marks.some(
+          (m) =>
+            m.stem &&
+            m.stem.dir === stem.dir &&
+            Math.abs(stem.tip - m.stem.tip) < 1.5 * d &&
+            m.stem.x > Math.min(stem.x, end.x) + 0.4 * d &&
+            m.stem.x < Math.max(stem.x, end.x) - 0.4 * d,
+        )
+      )
+        continue
+      a.beams = b.beams
+      a.duration = 1 / 2 ** a.beams
+    }
+  }
+}
 
 // A beam corner can look like another head at the opposite end of the
 // same stem. Keep the head whose stem actually terminates in the beams.
-function beamCorner(mark: Mark, marks: Mark[], d: number) {
+function beamCorner(mark: Mark, marks: Mark[], d: number, pixel: Pixel) {
   const stem = mark.stem
-  if (!stem || mark.n.changed || mark.n.added) return false
+  if (mark.n.changed || mark.n.added) return false
+  // A beam corner need not have a detectable stem of its own.
+  if (mark.beams <= 1 && (!mark.hollow || !stem)) {
+    for (const other of marks) {
+      const a = other.stem
+      if (!a || !other.beams || other === mark || (stem && stem.dir === a.dir)) continue
+      const depth = ((a.tip - mark.n.y) * a.dir) / d
+      if (depth < -0.12 || depth > 1.26 || Math.abs(a.x - mark.n.x) > 0.72 * d) continue
+      if (stem && Math.abs(a.x - stem.x) > 0.2 * d) continue
+      if (other.beams >= 2 && marks.some((o) => o.stem && o.beams >= 2 && tracedBeam(a, o.stem, 2, d, pixel)))
+        return true
+      // Two opposite hands can print three thick rules almost on top of
+      // one another. The intersection at a stem end isn't a third voice.
+      if (
+        stem &&
+        marks.some(
+          (o) =>
+            o.stem &&
+            o.stem.dir === stem.dir &&
+            Math.abs(o.stem.tip - a.tip + a.dir * d) < 0.18 * d &&
+            Math.abs(o.stem.x - a.x) < 2 * d,
+        ) &&
+        [0.18, 0.52, 1.26].every((v) =>
+          [0.4, 0.9, 1.3].every((u) => pixel(a.x - a.dir * u * d, a.tip - a.dir * v * d)),
+        )
+      )
+        return true
+    }
+  }
+  if (!stem) return false
   return marks.some(
     (other) =>
       other.stem &&
@@ -136,9 +238,127 @@ function beamCorner(mark: Mark, marks: Mark[], d: number) {
   )
 }
 
+// Opposing beams can touch and look like a single thick stroke. Only
+// resolve the ambiguous levels if both staves have a regular, full-bar
+// pulse and at least half of the stems already confirm that pulse.
+function touchingBeams(columns: Column[], beats: number, d: number) {
+  const rows = [0, 1].map((hand) => columns.filter((c) => c.lengths[hand]))
+  if (!rows.every((row) => row.length >= 4 && row[0] === columns[0])) return
+  const step = rows.map((row) => beats / row.length)
+  if (!step.every((v) => v === 0.5 || v === 0.25) || step[0] === step[1]) return
+  const affected = new Set<Mark>()
+  for (const c of columns) {
+    for (const a of c.notes) {
+      if (!a.stem || !a.beams) continue
+      for (const b of c.notes) {
+        if (!b.stem || !b.beams || a.hand === b.hand || b.stem.dir === a.stem.dir) continue
+        if (Math.abs(a.stem.tip - b.stem.tip) < 1.25 * d) {
+          affected.add(a)
+          affected.add(b)
+        }
+      }
+    }
+  }
+  if (affected.size < 4) return
+  for (const [hand, row] of rows.entries()) {
+    const spacing = (row[row.length - 1].x - row[0].x) / (row.length - 1)
+    if (row.some((c, i) => Math.abs(c.x - row[0].x - i * spacing) > 0.2 * spacing)) return
+    if (row.filter((c) => c.lengths[hand] === step[hand]).length < row.length / 2) return
+    if (row.some((c) => !c.notes.some((m) => m.hand === hand && m.beams && !m.dots.length))) return
+  }
+  for (const [hand, row] of rows.entries())
+    for (const c of row) {
+      c.lengths[hand] = step[hand]
+      for (const m of c.notes) if (m.hand === hand && m.beams && !m.dots.length) m.duration = step[hand]
+    }
+}
+
+// Printed triplet digits may only occur once in a long passage. Look for
+// three stems joined by a single beam, and require a complete metrical fit.
+// A regular group of eighths in 6/8 already fills its bar and stays binary.
+function tripletTimes(columns: Column[], beats: number, d: number, pixel: Pixel) {
+  if (!Number.isInteger(beats) || beats < 1 || columns.length < 3) return
+  function joined(a: Stem, b: Stem) {
+    if (a.dir !== b.dir || b.x - a.x < d || b.x - a.x > 6 * d) return false
+    return [0.18, 0.34, 0.5, 0.66, 0.82].every((t) =>
+      [0.12, 0.24, 0.36].some((offset) =>
+        pixel(a.x + t * (b.x - a.x), a.tip + t * (b.tip - a.tip) - a.dir * d * offset),
+      ),
+    )
+  }
+  const grid = new Map<Column, number>()
+  const scaled = new Set<Mark>()
+  for (const hand of [0, 1]) {
+    const voice = columns.filter((c) => c.lengths[hand])
+    if (voice.length < 3 || voice[0] !== columns[0]) continue
+    const times = new Map<Column, number>()
+    const groups: Mark[] = []
+    let t = 0
+    for (let i = 0; i < voice.length;) {
+      const c = voice[i]
+      const run = voice.slice(i, i + 3)
+      const notes = run.map((v) => v.notes.find((n) => n.hand === hand && n.beams === 1 && n.stem))
+      const [a, b, end] = notes.map((n) => n?.stem)
+      if (
+        Number.isInteger(t) &&
+        a &&
+        b &&
+        end &&
+        notes.filter((n) => n?.duration === 0.5).length >= 2 &&
+        joined(a, b) &&
+        joined(b, end)
+      ) {
+        run.forEach((col, j) => {
+          groups.push(...col.notes.filter((m) => m.hand === hand && m.beams === 1))
+          times.set(col, t + j / 3)
+        })
+        i += 3
+        t++
+      } else {
+        times.set(c, t)
+        t += c.lengths[hand]
+        i++
+      }
+    }
+    if (!groups.length || t !== beats) continue
+    for (const [c, at] of times) {
+      if (grid.has(c) && grid.get(c) !== at) return
+      grid.set(c, at)
+    }
+    for (const m of groups) scaled.add(m)
+  }
+  if (!scaled.size) return
+  const anchors = [...grid.keys()]
+  for (const c of columns) {
+    if (grid.has(c)) continue
+    const near = anchors.reduce((a, b) => (Math.abs(a.x - c.x) < Math.abs(b.x - c.x) ? a : b))
+    if (Math.abs(near.x - c.x) > 1.32 * d) return
+    grid.set(c, grid.get(near)!)
+  }
+  const times = columns.map((c) => grid.get(c)!)
+  if (times.some((t, i) => i > 0 && t < times[i - 1])) return
+  for (const m of scaled) m.duration = 1 / 3
+  // A dotted rhythm in the other hand can be engraved almost in line
+  // with the third triplet. Keep that hand's own complete rhythm.
+  for (const hand of [0, 1]) {
+    if ([...scaled].some((m) => m.hand === hand)) continue
+    if (columns.reduce((sum, c) => sum + c.lengths[hand], 0) !== beats) continue
+    timeVoice(columns, hand)
+  }
+  return times
+}
+
+function timeVoice(columns: Column[], hand: number) {
+  let t = 0
+  for (const c of columns) {
+    for (const m of c.notes) if (m.hand === hand) m.independentTime = t
+    t += c.lengths[hand]
+  }
+}
+
 // Printed heads at the same x form one attack, but the two hands can
 // release at different times. A complete staff provides strong anchors.
-function onsetTimes(columns: Column[], beats: number) {
+function onsetTimes(columns: Column[], beats: number, d: number, right: number) {
   const anchors = columns.map(() => [-1, -1])
   for (const hand of [0, 1]) {
     const total = columns.reduce((sum, c) => sum + (c.lengths[hand] || 0), 0)
@@ -152,7 +372,14 @@ function onsetTimes(columns: Column[], beats: number) {
     })
   }
   const exact = anchors.map(([a, b]) => (a >= 0 ? a : b))
-  if (exact.every((t, i) => t >= 0 && (!i || t > exact[i - 1]) && (anchors[i][1] < 0 || anchors[i][1] === t)))
+  if (
+    exact.every(
+      (t, i) =>
+        t >= 0 &&
+        (!i || t > exact[i - 1] || (t === exact[i - 1] && columns[i].x - columns[i - 1].x < 1.5 * d)) &&
+        (anchors[i][1] < 0 || anchors[i][1] === t),
+    )
+  )
     return exact
 
   // A run can cross staves underneath a held note. Check the merged
@@ -181,6 +408,9 @@ function onsetTimes(columns: Column[], beats: number) {
     span = columns.at(-1)!.x - first
   for (const [index, c] of columns.entries()) {
     const next = new Map<number, State>()
+    const fast = [0, 1].map(
+      (hand) => c.lengths[hand] === 0.125 && columns[index - 1]?.lengths[hand] === 0.125,
+    )
     const last = end - (columns.length - index)
     const estimated = span > 0 ? ((c.x - first) / span) * (beats - 0.5) : 0
     for (const prev of states) {
@@ -190,7 +420,13 @@ function onsetTimes(columns: Column[], beats: number) {
         for (const hand of [0, 1]) {
           if (!c.lengths[hand]) continue
           if (anchors[index][hand] >= 0) cost += 4 * loss(t - anchors[index][hand] * ticks)
-          if (due[hand] >= 0) cost += loss(t - due[hand])
+          if (due[hand] >= 0) {
+            const gap = t - due[hand]
+            cost += loss(gap) * (fast[hand] ? 2 : 1)
+            // A short value in one voice does not imply a thirty-second
+            // rest in the other. Prefer a sixteenth boundary when possible.
+            if (ticks >= 8 && gap > 0 && (gap * 4) % ticks) cost += 0.65
+          }
           due[hand] = t + c.lengths[hand] * ticks
           if (due[hand] > end) cost += loss(due[hand] - end)
         }
@@ -200,7 +436,14 @@ function onsetTimes(columns: Column[], beats: number) {
     }
     states = [...next.values()].sort((a, b) => a.cost - b.cost).slice(0, 48)
   }
-  const finish = (s: State) => s.cost + s.due.reduce((sum, t) => sum + (t < 0 ? 0 : loss(end - t) * 0.65), 0)
+  // A rapid group ending immediately against the barline has no
+  // space for a trailing rest. Prefer the gap before the group.
+  const close = right - columns[columns.length - 1].x < 2 * d
+  const weights = [0, 1].map((hand) =>
+    close && columns.length >= 4 && columns.slice(-4).every((c) => c.lengths[hand] === 0.125) ? 1.5 : 0.65,
+  )
+  const finish = (s: State) =>
+    s.cost + s.due.reduce((sum, t, hand) => sum + (t < 0 ? 0 : loss(end - t) * weights[hand]), 0)
   let best = states.sort((a, b) => finish(a) - finish(b))[0]
   const times = []
   while (best.prev) {
@@ -235,7 +478,7 @@ function alignSeconds(marks: Mark[], d: number, pixel: Pixel) {
         )
       )
         continue
-      if (shifted.stem && Math.abs(shifted.stem.x - stem.x) > 0.23 * d) continue
+      if (shifted.stem && Math.abs(shifted.stem.x - stem.x) > 0.32 * d) continue
       const back = shifted.stem
       if (
         back &&
@@ -254,12 +497,80 @@ function alignSeconds(marks: Mark[], d: number, pixel: Pixel) {
   return (m: Mark) => positions.get(m) ?? m.n.x
 }
 
-export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
-  const marks = bar.notes.map((n) => rhythmMark(n, d, pixel))
+// An open half note above a filled quarter can overlap its neighbour by
+// more than half a head. Require another held voice, the open upper arc,
+// a solid lower oval and an upward stem before splitting the silhouette.
+function overlappingSecond(marks: Mark[], d: number, pixel: Pixel, shifted: Map<Mark, number>) {
+  for (const top of marks.slice()) {
+    if (top.stem?.dir !== -1 || top.beams || top.n.changed || top.n.added) continue
+    const { x, y } = top.n
+    if (
+      !marks.some(
+        (m) =>
+          m.hollow &&
+          m.stem?.dir === 1 &&
+          Math.abs(m.n.x - x) < 0.25 * d &&
+          m.n.y - y > 1.4 * d &&
+          m.n.y - y < 4 * d,
+      )
+    )
+      continue
+    const ink = (dx: number, dy: number) => pixel(x + d * dx, y + d * dy)
+    if (!ink(0, -0.38) || (ink(0.1, -0.18) && !top.hollow) || !ink(-0.27, -0.22)) continue
+    if (marks.some((m) => Math.abs(m.n.x - x) < 0.8 * d && Math.abs(m.n.y - y - d) < 0.18 * d)) continue
+    for (const dx of [0.67, 0]) {
+      if (![-0.26, 0.02, 0.26].every((u) => [0.37, 0.61].every((v) => ink(dx + u, v)))) continue
+      if (!ink(dx, 0.79) || ink(dx + 0.75, 0.63) || ink(dx - 0.75, 0.63) || ink(dx, 1.18)) continue
+      const existing = marks.find(
+        (m) => Math.abs(m.n.x - x - dx * d) < 0.32 * d && Math.abs(m.n.y - y - 0.5 * d) < 0.15 * d,
+      )
+      const low =
+        existing ??
+        rhythmMark(
+          { x: x + dx * d, y: y + 0.5 * d, m: 0, t: 0, d: 1, headW: d * 1.08, headH: d * 0.94 },
+          d,
+          pixel,
+        )
+      if (low.stem?.dir !== -1 || low.hollow || low.beams || low.n.changed || low.n.added) continue
+      top.hollow = true
+      top.duration = 2
+      if (!existing) marks.push(low)
+      shifted.set(low, x)
+      break
+    }
+  }
+}
+
+function timeRests(bar: Bar, columns: Column[], hand: number, staff: { y: number; d: number }, pixel: Pixel) {
+  const events = columns.flatMap((c, index) =>
+    c.lengths[hand] ? [{ x: c.x, duration: c.lengths[hand], index }] : [],
+  )
+  if (!events.length) return false
+  const rests = shortRests(staff, bar.x, bar.x + bar.w, pixel)
+  if (!rests.length) return false
+  const plan = restPlan(events, rests, bar.beats, staff.d, (i, j) => {
+    const stem = (k: number) => columns[k].notes.find((m) => m.hand === hand && m.beams && m.stem)?.stem
+    const a = stem(i),
+      b = stem(j)
+    return !!(a && b && tracedBeam(a, b, 1, staff.d, pixel))
+  })
+  if (!plan) return false
+  for (const { index, t, tuplet } of plan) {
+    for (const m of columns[index].notes)
+      if (m.hand === hand) {
+        m.independentTime = t
+        if (tuplet) m.duration *= 2 / 3
+      }
+  }
+  return true
+}
+
+export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel, staves?: { y: number; d: number }[]) {
+  const marks: Mark[] = bar.notes.map((n) => rhythmMark(n, d, pixel))
   // A filled and an open head sharing a two-direction stem denote
   // simultaneous voices on one key. Keep the longer release.
   for (const m of [...marks]) {
-    if (m.hollow || m.n.changed || m.n.added) continue
+    if (m.hollow || m.beams > 1 || m.n.changed || m.n.added) continue
     const { x, y } = m.n
     for (const side of [-1, 1]) {
       const other = marks.find(
@@ -284,11 +595,15 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
       break
     }
   }
+  restoreBeams(marks, d, pixel)
+  const corners = new Set(marks.filter((m) => beamCorner(m, marks, d, pixel)))
+  const shifted = new Map<Mark, number>()
+  overlappingSecond(marks, d, pixel, shifted)
+  const independent = new Set(shifted.keys())
   const aligned = alignSeconds(marks, d, pixel)
   // Anchor displaced whole heads before sorting, even when the other
   // hand has a note between their printed x positions.
   const whole = marks.filter((m) => m.hollow && !m.stem)
-  const shifted = new Map<Mark, number>()
   // Opposing voices can meet on one stem axis. Align the entire
   // down-stem chord without copying the other voice's duration.
   for (const right of marks) {
@@ -297,7 +612,7 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
     const left = marks.find(
       (o) =>
         o.stem?.dir === -1 &&
-        Math.abs(o.stem.x - stem.x) < 0.16 * d &&
+        Math.abs(o.stem.x - stem.x) < 0.22 * d &&
         Math.abs(right.n.x - o.n.x - 1.1 * d) < 0.26 * d &&
         Math.abs(right.n.y - o.n.y - 0.5 * d) < 0.17 * d &&
         o.stem.tip < o.n.y - 1.6 * d &&
@@ -325,14 +640,61 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
           shifted.set(m, left.n.x)
       }
   }
+  // Opposing stems across the two staves can be vertically aligned
+  // even though the heads are printed on opposite sides of the stems.
+  for (const right of marks) {
+    if (right.stem?.dir !== 1 || aligned(right) !== right.n.x || shifted.has(right)) continue
+    const left = marks.find(
+      (o) =>
+        o.stem?.dir === -1 &&
+        (o.n.y - mid) * (right.n.y - mid) < 0 &&
+        Math.abs(o.stem.x - right.stem!.x) < 0.52 * d &&
+        Math.abs(o.n.x + 1.08 * d - right.n.x) < 0.4 * d,
+    )
+    if (
+      !left ||
+      marks.some(
+        (m) =>
+          m !== right &&
+          !corners.has(m) &&
+          (m.n.y - mid) * (right.n.y - mid) < 0 &&
+          Math.abs(m.n.x - right.n.x) < 0.5 * d,
+      )
+    )
+      continue
+    if (
+      marks.some(
+        (m) =>
+          m !== right &&
+          !corners.has(m) &&
+          (m.n.y - mid) * (right.n.y - mid) > 0 &&
+          Math.abs(aligned(m) - aligned(left)) < 0.55 * d,
+      )
+    )
+      continue
+    shifted.set(right, aligned(left))
+  }
   const onsetX = (m: Mark) => shifted.get(m) ?? aligned(m)
   marks.sort((a, b) => onsetX(a) - onsetX(b))
   const columns: Column[] = []
   for (const mark of marks) {
-    if (beamCorner(mark, marks, d)) continue
+    if (corners.has(mark)) continue
     const x = onsetX(mark)
     let column = columns.at(-1)
-    if (!column || x - column.x > d * 0.55) {
+    // A slightly offset attack in the other hand may start the column.
+    // Never let a one-pixel rounding difference split a shared stem.
+    const stem = mark.stem
+    const sameStem =
+      stem &&
+      column?.notes.some(
+        (o) =>
+          o.stem &&
+          o.stem.dir === stem.dir &&
+          Math.abs(o.stem.x - stem.x) < 0.16 * d &&
+          Math.abs(o.stem.tip - stem.tip) < 0.2 * d &&
+          Math.abs(onsetX(o) - x) < 0.2 * d,
+      )
+    if (!column || (x - column.x > d * 0.55 && !sameStem)) {
       column = { x, notes: [], lengths: [0, 0] }
       columns.push(column)
     }
@@ -347,7 +709,7 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
         m.duration = 4 * dotFactor(Math.max(...group.map((o) => o.dots.length)))
       }
       const stem = m.stem
-      if (stem) {
+      if (stem && !independent.has(m)) {
         const same = c.notes.filter(
           (o) =>
             o.stem &&
@@ -380,14 +742,30 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
         )
         if (neighbor) hand = neighbor.n.y >= mid ? 1 : 0
       }
+      m.hand = hand
       c.lengths[hand] = Math.min(c.lengths[hand] || Infinity, m.duration)
     }
   }
-  const times = onsetTimes(columns, bar.beats)
+  touchingBeams(columns, bar.beats, d)
+  const tuplets = tripletTimes(columns, bar.beats, d, pixel)
+  const times = tuplets ?? onsetTimes(columns, bar.beats, d, bar.x + bar.w)
+  if (!tuplets) {
+    const complete = [0, 1].map((hand) => columns.reduce((sum, c) => sum + c.lengths[hand], 0) === bar.beats)
+    if (complete.every(Boolean)) {
+      for (const hand of [0, 1]) timeVoice(columns, hand)
+    } else if (staves) {
+      const filled = staves.map(
+        (staff, hand) => !complete[hand] && timeRests(bar, columns, hand, staff, pixel),
+      )
+      // Keep the complete staff on its own clock when its neighbour
+      // starts after a rest or has a different subdivision.
+      for (const hand of [0, 1]) if (filled[1 - hand] && complete[hand]) timeVoice(columns, hand)
+    }
+  }
   columns.forEach((c, i) => {
-    for (const { n, duration } of c.notes) {
+    for (const { n, duration, independentTime } of c.notes) {
       if (!n.changed && !n.added) {
-        n.t = times[i]
+        n.t = independentTime ?? times[i]
         n.d = Math.min(duration, bar.beats - n.t)
       }
       bar.notes.push(n)
@@ -399,9 +777,22 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel) {
 // following bars have inherited the printed meter and before resolving ties.
 export function fitPickup(bars: Bar[], upper: number, lower: number, d: number, pixel: Pixel) {
   const [first, next] = bars
-  if (!first || !next || first.row !== 0 || next.row !== 0 || first.w >= next.w * 0.84 || !first.notes.length)
-    return
+  if (!first || !next || first.row !== 0 || next.row !== 0 || !first.notes.length) return
   if (first.notes.some((n) => n.changed || n.added || n.mute || n.grace || n.roll)) return
+  // The printed time signature and its padding can make a short
+  // opening run look as wide as the complete measure after it.
+  if (
+    first.w >= next.w * 0.84 &&
+    !(
+      first.signature &&
+      first.w < next.w &&
+      first.notes.length >= 4 &&
+      first.notes.every((n) => n.d <= 0.25) &&
+      first.w - 4 * d < next.w * 0.84 &&
+      first.notes[0].x - first.x > 5 * d
+    )
+  )
+    return
   const right = first.x + first.w
   // A tempo digit above the header can resemble an isolated whole note.
   const marks = first.notes

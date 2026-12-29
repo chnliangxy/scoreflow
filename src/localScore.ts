@@ -1,10 +1,11 @@
 import { outerSteps, hasLedgerSupport, ledgers } from './ledger.ts'
-import { keySignature, graceHeads } from './inlineSymbols.ts'
+import { keySignature, graceHeads, firstEnding } from './inlineSymbols.ts'
 import { markArpeggios } from './arpeggio.ts'
 import { markTies } from './ties.ts'
 import { clefChanges } from './clefs.ts'
 import { applyAccidentals } from './accidentals.ts'
 import { wholeHeads, stackedWholes } from './wholeHeads.ts'
+import { graceRuns } from './graceRun.ts'
 import { timeBar, fitPickup } from './rhythm.ts'
 import { readMeter, tempoMark } from './meter.ts'
 import type { Bar, Note } from './model.ts'
@@ -27,6 +28,9 @@ function staffRows(data: Uint8ClampedArray, w: number, h: number, paths: Shape[]
   for (let i = 0; i < h; i++) {
     let start = 0
     let gap = 0
+    let count = 0,
+      first = w,
+      last = -1
     for (let x = 0; x < w; x++) {
       const j = (i * w + x) * 4
       if (data[j + 1] >= 241 || data[j + 3] < 128) {
@@ -34,11 +38,21 @@ function staffRows(data: Uint8ClampedArray, w: number, h: number, paths: Shape[]
         continue
       }
       gap = 0
+      if (!count++) first = x
+      last = x
       if (x - start > projection[i]) {
         projection[i] = x - start
         starts[i] = start
         ends[i] = x
       }
+    }
+    // Tuplet numbers, slurs and fingering can mask parts of a rule. A
+    // nearly solid row still supplies its full span, even if interrupted.
+    const span = last - first + 1
+    if (count > w * 0.55 && count >= span * 0.88 && projection[i] < count * 0.8) {
+      projection[i] = count
+      starts[i] = first
+      ends[i] = last
     }
   }
   // A long beam can touch a staff line and shift the center of its ink
@@ -72,8 +86,9 @@ function staffRows(data: Uint8ClampedArray, w: number, h: number, paths: Shape[]
       return [starts[j], ends[j]]
     })
     const median = (n: number) => limits.map((pair) => pair[n]).sort((a, b) => a - b)[2]
+    const minimumRule = Math.max(w * 0.31, (median(1) - median(0)) * 0.9)
     const vector = group.map((y) =>
-      paths.find((p) => p.w > w * 0.31 && p.h < d * 0.25 && Math.abs(p.y + p.h / 2 - y) < d * 0.12),
+      paths.find((p) => p.w > minimumRule && p.h < d * 0.25 && Math.abs(p.y + p.h / 2 - y) < d * 0.12),
     )
     if (vector.every((p) => !!p)) {
       const [a, , , , b] = vector as Shape[]
@@ -158,9 +173,22 @@ function setTiming(
   const left = repeatDots(bar.x, 1, a, b, pixel)
   const right = repeatDots(bar.x + bar.w, -1, a, b, pixel)
   if (left || right) bar.repeat = left && right ? 'BOTH' : left ? 'LEFT' : 'RIGHT'
-  timeBar(bar, a.d, (a.y + 4 * a.d + b.y) / 2, pixel)
+  if (right && firstEnding(bar, a, pixel)) bar.firstEnding = true
+  const runs = graceRuns(bar, [a, b], pixel)
+  // A cue head or beam end may already have been counted at full size.
+  const insideRun = (n: Note) =>
+    runs.some(
+      ({ anchor, heads, top, bottom }) =>
+        n !== anchor &&
+        n.x >= heads[0].x - 0.42 * a.d &&
+        n.x <= heads[heads.length - 1].x + 0.55 * a.d &&
+        n.y >= top &&
+        n.y <= bottom,
+    )
+  if (runs.length) bar.notes = bar.notes.filter((n) => n.changed || n.added || n.mute || !insideRun(n))
+  timeBar(bar, a.d, (a.y + 4 * a.d + b.y) / 2, pixel, [a, b])
   const music = { ...bar, x: musicStart }
-  const ornaments = graceHeads(music, a, b, pixel)
+  const ornaments = graceHeads(music, a, b, pixel).filter((o) => !insideRun(o.grace))
   const mid = (a.y + 4 * a.d + b.y) / 2
   for (const { grace, anchor } of ornaments) {
     if (bar.notes.some((n) => n.grace && Math.abs(n.x - grace.x) < 0.6 * a.d)) continue
@@ -179,6 +207,18 @@ function setTiming(
     }
     grace.d = delay
     bar.notes.push(grace)
+  }
+  for (const { anchor, heads } of runs) {
+    if (!bar.notes.includes(anchor) || anchor.changed || anchor.added || anchor.t <= 0) continue
+    const prev = bar.notes.filter((n) => n.t < anchor.t && n.y >= mid === anchor.y >= mid)
+    const start = Math.max(0, ...prev.map((n) => n.t))
+    const delay = Math.min(1 / 16, (anchor.t - start) / heads.length / 2)
+    if (delay <= 0) continue
+    heads.forEach((n, j) => {
+      n.t = anchor.t - (heads.length - j) * delay
+      n.d = delay
+      bar.notes.push(n)
+    })
   }
   bar.notes.sort((l, r) => l.x - r.x)
   applyAccidentals(music, a.d, pixel, (n) => reader.written(n, key))
@@ -199,16 +239,63 @@ function greyRim(data: Uint8ClampedArray, w: number, x: number, y: number, d: nu
 
 // A black staff line may cut through a grey hollow head. Sample the
 // whole oval, excluding white paper, to distinguish shading from edge antialiasing.
-function shadedHead(data: Uint8ClampedArray, w: number, { x, y }: Note, d: number) {
+function shadedHead(data: Uint8ClampedArray, w: number, { x, y }: Note, d: number, covered = false) {
   let grey = 0,
-    dark = 0
+    dark = 0,
+    core = 0
   for (let i = -5; i <= 5; i++)
     for (let j = -4; j <= 4; j++) {
       const v = data[(Math.round(y + j * d * 0.1) * w + Math.round(x + i * d * 0.1)) * 4 + 1]
       if (v < 55) dark++
-      else if (v < 185) grey++
+      else if (v < 185) {
+        grey++
+        if (Math.abs(i) <= 2 && Math.abs(j) <= 1) core++
+      }
     }
+  if (covered && (grey < 40 || core < 9)) return false
   return grey >= 17 && grey > dark * 1.15
+}
+
+// A shaded continuation can be printed half a space beneath a new
+// attack on the very same stem. Look only at a preceding release and
+// require a filled grey core at the projected step, not just a tie arc.
+function coveredTies(bars: Bar[], staffs: Staff[], data: Uint8ClampedArray, w: number) {
+  for (let i = 1; i < bars.length; i++) {
+    const b = bars[i],
+      prev = bars[i - 1]
+    const d = staffs[2 * b.row].d
+    if (b.notes.some((n) => n.changed || n.added || n.mute)) continue
+    const anchors = b.notes.filter((n) => !n.t && !n.tie && !n.grace && n.x - b.x < 7 * d)
+    const before = b.notes.length
+    for (const prior of prev.notes) {
+      if (
+        prior.changed ||
+        prior.mute ||
+        prior.added ||
+        prior.grace ||
+        Math.abs(prior.t + prior.d - prev.beats) > 0.01
+      )
+        continue
+      const y = prior.y + (b.y - prev.y)
+      if (b.notes.some((n) => n.t === 0 && (n.m === prior.m || Math.abs(n.y - y) < d * 0.26))) continue
+      const anchor = anchors.find(
+        (n) => Math.abs(Math.abs(n.y - y) - d / 2) < 0.12 * d && Math.abs(prior.m - n.m) <= 3,
+      )
+      if (!anchor) continue
+      const head: Note = {
+        m: prior.m,
+        t: 0,
+        d: anchor.d,
+        tie: true,
+        x: anchor.x,
+        y,
+        headW: d * 1.08,
+        headH: d * 0.94,
+      }
+      if (shadedHead(data, w, head, d, true)) b.notes.push(head)
+    }
+    if (b.notes.length !== before) b.notes.sort((a, b) => a.x - b.x || a.y - b.y)
+  }
 }
 
 function finishTies(
@@ -233,6 +320,9 @@ function finishTies(
     },
     firstPage,
   )
+  // Resolve full grey chords first. Their midpoints can otherwise
+  // look like a missing neighbour of the new attack.
+  coveredTies(bars, staffs, data, w)
 }
 
 function outsideTempo(n: Note, tempo: ReturnType<typeof tempoMark>) {
@@ -327,6 +417,7 @@ export function readPage(
   paths: Shape[] = [],
   initialBeats = 4,
   firstPage = true,
+  original = data,
 ) {
   // Off-page PDF drawing commands must never become scan loop bounds.
   paths = paths.filter((p) => p.x >= 0 && p.y >= 0 && p.x + p.w <= w && p.y + p.h <= h)
@@ -377,7 +468,7 @@ export function readPage(
       ...stems(left, end, a.y + 0.3 * d, b.y + 3.7 * d, 0.9),
       end,
     ].sort((u, v) => u - v)
-    const cuts = edges.filter((x, i) => i === 0 || x - edges[i - 1] > d * 0.85)
+    let cuts = edges.filter((x, i) => i === 0 || x - edges[i - 1] > d * 0.85)
     if (end - cuts.at(-1)! > d * 0.3) cuts.push(end)
     // Candidate heads get their pitch once the key and meter of each bar are known.
     const notes: Note[] = []
@@ -401,7 +492,9 @@ export function readPage(
       const crowded: { note: Note; score: number }[] = []
       for (let k = -outerSteps; k <= 8 + outerSteps; k++) {
         const y = s.y + (k * s.d) / 2
-        if (lower ? y < mid : y >= mid) continue
+        // Independent line rounding can place both grids just outside the
+        // midpoint. Allow overlap for ledger notes; deduplication runs below.
+        if (lower ? y < mid - 0.25 * d : y >= mid) continue
         const candidates: { x: number; score: number; vector: boolean }[] = []
         const small: { x: number; score: number }[] = []
         const vectors = paths.filter(
@@ -647,7 +740,19 @@ export function readPage(
           notes.push(n)
       }
     }
+    // A cross-staff stem can span both staves. Unlike a barline it
+    // touches heads at a half-space offset and can run past the staff.
+    cuts = cuts.filter((x, i) => {
+      if (!i || i === cuts.length - 1) return true
+      const attached = notes.filter((n) => Math.abs(Math.abs(n.x - x) - 0.54 * d) < 0.16 * d)
+      if (!attached.length) return true
+      if (attached.some((n) => n.y <= a.y + 4 * d) && attached.some((n) => n.y >= b.y)) return false
+      return ![a.y, b.y + 4 * b.d].some((y, k) =>
+        [-1, 0, 1].some((dx) => [0.15, 0.35, 0.55].every((v) => black(x + dx, y + (k ? 1 : -1) * v * d))),
+      )
+    })
     let barKey = key
+    let pendingMeter: string | undefined
     for (let i = 1; i < cuts.length; i++) {
       const x = cuts[i - 1],
         width = cuts[i] - x
@@ -663,15 +768,48 @@ export function readPage(
             belongs(n, staffs, r, black),
         )
         .sort((a, b) => a.x - b.x)
-      const bar = { row: r / 2, x, y: a.y - 2 * d, w: width, h: b.y - a.y + 8 * d, beats, notes: group }
+      const bar: Bar = { row: r / 2, x, y: a.y - 2 * d, w: width, h: b.y - a.y + 8 * d, beats, notes: group }
       setTiming(ink, w, h, a, b, bar, reader, barKey, change?.end)
       beats = bar.beats
-      if (!bar.notes.length && width < 6 * d && cuts.length > 2) continue
+      // A start-repeat can put the time signature in a separate, empty
+      // strip before the first measure. Keep the printed meter on that bar.
+      // Courtesy signatures at the end of a system have no duration.
+      // Cancellations may start partway through the old key sequence.
+      if (
+        !bar.notes.length &&
+        i === cuts.length - 1 &&
+        i > 1 &&
+        width < 13 * d &&
+        (change ||
+          [a, b].every((s) => {
+            let last = x,
+              strokes = 0
+            for (let u = Math.ceil(x + 0.45 * d); u < cuts[i] - 0.35 * d; u++) {
+              let run = 0
+              for (let v = Math.round(s.y - d); v <= s.y + 5 * d; v++) {
+                run = black(u, v) ? run + 1 : 0
+                if (run > 1.35 * d && u - last > 0.55 * d) {
+                  last = u
+                  strokes++
+                  break
+                }
+              }
+            }
+            return strokes >= 3
+          }))
+      )
+        continue
+      if (!bar.notes.length && width < 6 * d && cuts.length > 2) {
+        if (bar.signature) pendingMeter = bar.signature
+        continue
+      }
+      if (pendingMeter && !bar.signature) bar.signature = pendingMeter
+      pendingMeter = undefined
       bars.push(bar)
     }
   }
   if (firstPage && bars.length > 1) fitPickup(bars, staffs[0].y, staffs[1].y, staffs[0].d, black)
-  finishTies(bars, staffs, data, w, black, firstPage)
+  finishTies(bars, staffs, original, w, black, firstPage)
   if (!bars.some((bar) => bar.notes.length)) bars.length = 0
   return {
     bars,
@@ -886,8 +1024,10 @@ function pitchReader(a: Staff, b: Staff, tools: ReturnType<typeof symbols>) {
   const written = (n: Pick<Note, 'x' | 'y'>, key = 0) => {
     let staff = n.y >= mid ? 1 : 0
     if (n.y > a.y + 5 * a.d && n.y < b.y - b.d) {
-      const upper = ledgers(n.x, n.y, a, 1, tools.black),
-        lower = ledgers(n.x, n.y, b, -1, tools.black)
+      const support = (s: Staff, dir: number) =>
+        Math.max(...[-0.1, 0, 0.1].map((dx) => ledgers(n.x + dx * s.d, n.y, s, dir, tools.black, true)))
+      const upper = support(a, 1),
+        lower = support(b, -1)
       if (Math.max(upper, lower) >= 2 && upper !== lower) staff = lower > upper ? 1 : 0
     }
     const s = staff ? b : a

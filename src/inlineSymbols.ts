@@ -3,6 +3,29 @@ import type { Bar, Note } from './model.ts'
 type Pixel = (x: number, y: number) => number
 type Staff = { y: number; d: number }
 
+// A single-measure first ending has a thin roof over the bar and
+// downstrokes at BOTH barlines. A slur, beam or ledger line lacks the hooks.
+export function firstEnding(bar: Bar, upper: Staff, pixel: Pixel) {
+  const { d, y } = upper
+  const left = Math.round(bar.x),
+    right = Math.round(bar.x + bar.w)
+  if (bar.w < 6 * d) return false
+  for (let top = Math.max(1, Math.floor(y - 9 * d)); top < y - 2 * d; top++) {
+    let n = 0
+    for (let i = 1; i <= 24; i++) n += pixel(left + ((right - left) * i) / 25, top)
+    if (n < 23) continue
+    const hook = (x: number) => {
+      for (let j = Math.round(x - d * 0.7); j <= x + d * 0.7; j++) {
+        if (!pixel(j, top) || pixel(j, top - 0.35 * d)) continue
+        if ([0.35, 0.65, 1, 1.35, 1.7].every((u) => pixel(j, top + u * d))) return true
+      }
+      return false
+    }
+    if (hook(left) && hook(right)) return true
+  }
+  return false
+}
+
 // The bass positions are one space lower, even when the bass clef
 // appears on the upper staff. Normalise both staves to treble positions.
 export function keySignature(
@@ -34,6 +57,10 @@ export function keySignature(
         if (!line(u, natural ? -0.54 : -1.18, 1.2)) continue
         if (natural && (line(x, 0.94, 1.28) || line(u, -1.28, -0.94))) continue
         if (!natural && line(x, -1.9, 1.9)) continue
+        // Stacked thirds in both hands can mimic the two uprights of
+        // a sharp. Its centre must be open on at least one side of the rule.
+        if (staffs.some((s) => [-0.19, 0.19].every((dy) => pixel((x + u) / 2, s.y + (v + dy) * s.d))))
+          continue
         if (
           !staffs.every((s) =>
             [-1, 1].every((sign) =>

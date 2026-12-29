@@ -9,6 +9,7 @@ export function ledgers(
   s: Staff,
   dir: number,
   black: (x: number, y: number) => number,
+  fromStaff = false,
 ) {
   const edge = s.y + (dir === 1 ? 4 * s.d : 0)
   let count = 0
@@ -18,6 +19,9 @@ export function ledgers(
       [-0.72, -0.35, 0, 0.35, 0.72].every((u) => black(x + u * s.d, cy + v * s.d)),
     )
     if (line) count++
+    // When deciding between the two staves, two distant lines on a
+    // chord and a nearby beam must not add up to a chain of ledgers.
+    else if (fromStaff && k <= 2) return 0
   }
   return count
 }

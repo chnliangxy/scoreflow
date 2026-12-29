@@ -1,7 +1,8 @@
 import { atBeat, timeline, type Page, type Sheet } from './model.ts'
+import { sameMeasure } from './scanUpgrade.ts'
 
-export const rhythmVersion = 17
-export const scanVersion = 4
+export const rhythmVersion = 20
+export const scanVersion = 5
 // The bundled guide has its own revisions. Do not rescan unrelated local PDFs.
 export const guideVersion = 5
 
@@ -33,6 +34,7 @@ type Retime = (
 ) => Promise<{
   bars: Page['bars']
   tempo?: number
+  merged?: boolean
 }>
 
 function barOrder(pages: Page[]) {
@@ -51,8 +53,15 @@ function remapBeat(s: Sheet, pages: Page[]) {
   const occurrences = before.entries
     .slice(0, before.entries.indexOf(old) + 1)
     .filter((e) => e.number === old.number).length
-  const matches = after.entries.filter((e) => e.number === old.number)
+  const page = pages[old.page]
+  const found =
+    page.bars.length === s.pages[old.page].bars.length
+      ? old.index
+      : page.bars.findIndex((b) => sameMeasure(old.bar, b, page.w))
+  const index = found < 0 ? Math.min(old.index, page.bars.length - 1) : found
+  const matches = after.entries.filter((e) => e.page === old.page && e.index === index)
   const next = matches[occurrences - 1] ?? matches[0]
+  if (!next) return 0
   return next.start + ((s.beat - old.start) / old.bar.beats) * next.bar.beats
 }
 
@@ -63,22 +72,29 @@ export async function upgradeRhythm(s: Sheet, retime: Retime): Promise<Sheet> {
   const pages = s.pages.slice()
   let tempo: number | undefined
   let updated = false
+  let beats = 4
   for (const [i, page] of s.pages.entries()) {
-    if (!page.local || !page.bars.length) continue
+    if (!page.local || !page.bars.length) {
+      beats = page.bars.at(-1)?.beats ?? beats
+      continue
+    }
     try {
-      const result = await retime(page, pages[i - 1]?.bars.at(-1)?.beats ?? 4, i)
+      const result = await retime(page, beats, i)
       if (
-        result.bars.length !== page.bars.length ||
+        (!result.merged && result.bars.length !== page.bars.length) ||
         result.bars.some((b) => !(b.beats > 0 && Number.isFinite(b.beats)))
       )
         return s
       // Keep edited measures intact, including timing, muted and added
       // notes. Other measures on the same page can still gain new heads.
-      const bars = result.bars.map((bar, k) => {
-        const old = page.bars[k]
-        return old.notes.some((n) => n.changed || n.added || n.mute) ? old : bar
-      })
+      const bars = result.merged
+        ? result.bars
+        : result.bars.map((bar, k) => {
+            const old = page.bars[k]
+            return old.notes.some((n) => n.changed || n.added || n.mute) ? old : bar
+          })
       pages[i] = { ...page, bars }
+      beats = bars.at(-1)?.beats ?? beats
       if (i === 0) tempo = result.tempo
       updated = true
     } catch {
@@ -113,7 +129,13 @@ export async function recoverEmpty(
       if (p.bars.length) {
         if (repaired && retime && p.local && !p.bars[0].signature && p.bars[0].beats !== beats) {
           const result = await retime(p, beats, i)
-          if (result.bars.length === p.bars.length) pages[i] = { ...p, bars: result.bars }
+          if (result.bars.length === p.bars.length) {
+            const bars = result.bars.map((bar, k) => {
+              const old = p.bars[k]
+              return old.notes.some((n) => n.changed || n.added || n.mute) ? old : bar
+            })
+            pages[i] = { ...p, bars }
+          }
         }
         repaired = repaired && pages[i].bars.at(-1)?.beats !== p.bars.at(-1)?.beats
         continue
