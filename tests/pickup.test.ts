@@ -82,3 +82,26 @@ test('旧版曲谱仅在第一页应用弱起，阅读位置跟随原小节，�
   bars[0].notes[0].changed = true
   assert.equal(retimePage(data, w, h, bars, 4).bars[0].beats, 4)
 })
+test('后续谱行的短双连梁弱起只占半拍，不在两音后补空白', () => {
+  const w = 1120,
+    h = 510
+  const c = createCanvas(w, h).getContext('2d')
+  c.fillStyle = 'white'
+  c.fillRect(0, 0, w, h)
+  c.fillStyle = 'black'
+  for (const y of [110, 340]) for (let i = 0; i < 5; i++) c.fillRect(10, y + i * 20 - 1, 1100, 2)
+  c.fillRect(190, 110, 2, 312)
+  for (const x of [100, 145, 260]) {
+    c.beginPath()
+    c.ellipse(x, 170, 11, 9, -0.3, 0, 2 * Math.PI)
+    c.fill()
+    c.fillRect(x + 9, 90, 2, 80)
+  }
+  for (const y of [90, 105]) c.fillRect(109, y, 47, 9)
+  const bars = readPage(c.getImageData(0, 0, w, h).data, w, h, [], 4, false).bars
+  assert.deepEqual(
+    bars.map((b) => b.beats),
+    [0.5, 4],
+  )
+  assert.equal(timeline([{ bars }]).entries[1].start, 0.5)
+})

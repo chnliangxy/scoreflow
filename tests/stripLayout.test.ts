@@ -132,3 +132,24 @@ test('刚好占半屏的乐句不拆开，最后一音仍有接近半屏预读',
   assert.equal(new Set(offsets).size, 1)
   assert.ok(m.center + m.width / 2 - offsets[0] <= width * 0.525 + 1e-6)
 })
+test('单行微调在横竖屏保持小节与点击坐标一致，上下边缘可滚动到达', () => {
+  for (const [w, h] of [
+    [320, 500],
+    [844, 250],
+    [1024, 620],
+  ]) {
+    const p = page()
+    const base = stripLayout([p], w, h)
+    for (const zoom of [0.6, 0.95, 1.05, 1.5]) {
+      const layout = stripLayout([p], w, h, zoom)
+      assert.ok(Math.abs(layout.rows[0].width / base.rows[0].width - zoom) < 1e-6)
+      for (const row of layout.rows) {
+        assert.ok(row.top >= -1e-6 && row.top + row.height <= h + 2 * layout.extra + 1e-6)
+        for (const bar of row.bars) {
+          const m = layout.lookup.get(bar)!
+          assert.equal(stripSelection(layout.measures, m.center, w).bar, bar)
+        }
+      }
+    }
+  }
+})

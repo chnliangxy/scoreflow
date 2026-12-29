@@ -66,6 +66,12 @@ export function Reader({ initial, close }: Input) {
   const [mode, setMode] = useState<Mode>('off')
   const [micReady, ready] = useState(false)
   const [single, setSingle] = useState(false)
+  const [lineZoom, setLineZoom] = useState(() => clamp(Number(localStorage.lineZoom) || 100, 60, 150))
+  const resizeLine = (step: number) => {
+    const next = step ? clamp(lineZoom + step, 60, 150) : 100
+    localStorage.lineZoom = String(next)
+    setLineZoom(next)
+  }
   const [pure, setPure] = useState(false)
   const [located, locate] = useState(0)
   useEffect(() => {
@@ -88,8 +94,8 @@ export function Reader({ initial, close }: Input) {
   const [dual, dualTo] = useState(localStorage.dual !== 'no')
   const [size, resize] = useState({ w: innerWidth, h: innerHeight })
   const [pos, move] = useState<{ page: number; beat: number; picked?: Note; pitches?: number[] }>({
-    page: initial.page,
-    beat: initial.beat,
+    page: 0,
+    beat: 0,
   })
   const stage = useRef<HTMLDivElement>(null)
   const live = useRef(true)
@@ -152,8 +158,10 @@ export function Reader({ initial, close }: Input) {
     const result = new Map<(typeof attacks)[number], number>()
     let next: number | undefined
     for (let i = attacks.length - 1; i >= 0; i--) {
-      if (attacks[i + 1] && attacks[i + 1].entry.page !== attacks[i].entry.page)
-        next = attacks[i + 1].entry.page
+      const here = attacks[i].entry,
+        after = attacks[i + 1]?.entry
+      if (after && after !== here && (after.page !== here.page || after.number <= here.number))
+        next = after.page
       if (next !== undefined) result.set(attacks[i], next)
     }
     return result
@@ -169,7 +177,7 @@ export function Reader({ initial, close }: Input) {
   const targetBar = s.pages[target.page]?.bars[target.index]
   const note =
     target.note === -1 && targetBar ? suggestNote(targetBar, target) : targetBar?.notes[target.note]
-  const snapshot = () => ({ ...s, page, beat })
+  const snapshot = () => ({ ...s, page: 0, beat: 0 })
   const latest = useRef(snapshot())
   latest.current = snapshot()
   function stop() {
@@ -405,7 +413,7 @@ export function Reader({ initial, close }: Input) {
   useEffect(() => {
     const id = setTimeout(() => store(latest.current).catch(() => msg('保存失败，请检查本机空间')), 80)
     return () => clearTimeout(id)
-  }, [s, page, mode])
+  }, [s])
   useEffect(() => {
     let lock: WakeLockSentinel | undefined,
       disposed = false
@@ -824,6 +832,7 @@ export function Reader({ initial, close }: Input) {
       >
         {single ? (
           <SingleLine
+            zoom={lineZoom}
             pages={s.pages}
             width={size.w}
             height={size.h}
@@ -887,6 +896,19 @@ export function Reader({ initial, close }: Input) {
           ))
         )}
       </div>
+      {single && !pure && (
+        <div className="lineScale" role="group" aria-label="单行谱缩放">
+          <button disabled={lineZoom <= 60} onClick={() => resizeLine(-5)} aria-label="缩小单行谱">
+            <Minus />
+          </button>
+          <button onClick={() => resizeLine(0)} aria-label="恢复单行谱默认大小">
+            {lineZoom}%
+          </button>
+          <button disabled={lineZoom >= 150} onClick={() => resizeLine(5)} aria-label="放大单行谱">
+            <Plus />
+          </button>
+        </div>
+      )}
       {!single && !pure && keyboard && !tool && hasNotes && (
         <PianoKeyboard
           pitches={listening && input ? midiState.keys : listening && !matched && !picked ? [] : pitches}

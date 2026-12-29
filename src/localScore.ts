@@ -3,7 +3,7 @@ import { keySignature, graceHeads, firstEnding } from './inlineSymbols.ts'
 import { markArpeggios } from './arpeggio.ts'
 import { markTies } from './ties.ts'
 import { clefChanges } from './clefs.ts'
-import { applyAccidentals } from './accidentals.ts'
+import { accidental, applyAccidentals } from './accidentals.ts'
 import { wholeHeads, stackedWholes } from './wholeHeads.ts'
 import { graceRuns } from './graceRun.ts'
 import { timeBar, fitPickup } from './rhythm.ts'
@@ -129,16 +129,19 @@ function repeatDots(
     if (
       [a, b].every(({ y, d }) =>
         [1.5, 2.5].every((space) => {
-          const at = (dx: number, dy: number) => pixel(x + dx * d, y + (space + dy) * d)
-          return (
-            at(0, 0) &&
-            at(0, 0.08) &&
-            at(0, -0.08) &&
-            !at(-0.36, 0) &&
-            !at(0.36, 0) &&
-            !at(0, -0.34) &&
-            !at(0, 0.34)
-          )
+          // Staff centre rounding can move a small repeat dot by one pixel.
+          return [0, -0.08, 0.08].some((offset) => {
+            const at = (dx: number, dy: number) => pixel(x + dx * d, y + (space + offset + dy) * d)
+            return (
+              at(0, 0) &&
+              at(0, 0.08) &&
+              at(0, -0.08) &&
+              !at(-0.36, 0) &&
+              !at(0.36, 0) &&
+              !at(0, -0.39) &&
+              !at(0, 0.39)
+            )
+          })
         }),
       )
     )
@@ -174,6 +177,23 @@ function setTiming(
   const right = repeatDots(bar.x + bar.w, -1, a, b, pixel)
   if (left || right) bar.repeat = left && right ? 'BOTH' : left ? 'LEFT' : 'RIGHT'
   if (right && firstEnding(bar, a, pixel)) bar.firstEnding = true
+  // A rasterized sharp can produce a spurious hollow head at its centre.
+  // Require the matching real head on the same staff step before timing.
+  bar.notes = bar.notes.filter(
+    (n) =>
+      n.changed ||
+      n.mute ||
+      n.added ||
+      !bar.notes.some((head) => {
+        const gap = (head.x - n.x) / a.d
+        return (
+          gap > 0.72 &&
+          gap < 1.65 &&
+          Math.abs(head.y - n.y) < 0.2 * a.d &&
+          accidental(head.x, head.y, a.d, musicStart, pixel) === 1
+        )
+      }),
+  )
   const runs = graceRuns(bar, [a, b], pixel)
   // A cue head or beam end may already have been counted at full size.
   const insideRun = (n: Note) =>
@@ -306,6 +326,26 @@ function finishTies(
   pixel: (x: number, y: number) => number,
   firstPage: boolean,
 ) {
+  // A new phrase can start with a beamed pickup on a later system.
+  // Validate both the printed beams and the short measure before shortening it.
+  for (let i = 0; i + 1 < bars.length; i++) {
+    const b = bars[i],
+      next = bars[i + 1]
+    if ((i === 0 ? firstPage : bars[i - 1].row === b.row) || next.row !== b.row) continue
+    const a = staffs[2 * b.row],
+      lower = staffs[2 * b.row + 1]
+    if (
+      !lower ||
+      b.w > 10 * a.d ||
+      b.w > next.w * 0.32 ||
+      b.notes.length < 2 ||
+      b.notes.length > 4 ||
+      b.signature ||
+      b.repeat
+    )
+      continue
+    fitPickup([b, next], a.y, lower.y, a.d, pixel, true)
+  }
   const cache = new Map<Note, boolean>()
   markTies(
     bars,
@@ -918,7 +958,13 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
         if (i - l < 0.39 * d || i - l > 0.85 * d) continue
         const gap = (l - prev) / d
         const close = Math.abs(gap - 0.91) <= 0.32
-        if (!count || (!close && Math.abs(gap - 1.82) > 0.21 && Math.abs(gap - 2.73) > 0.24)) {
+        if (
+          !count ||
+          (!close &&
+            Math.abs(gap - 1.82) > 0.21 &&
+            Math.abs(gap - 2.73) > 0.24 &&
+            !(regular >= 8 && gap > 1.25 && gap < 3.1))
+        ) {
           finish()
           first = l
           count = regular = thin = 0

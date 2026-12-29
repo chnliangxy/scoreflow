@@ -1250,14 +1250,36 @@ h2 span {
   position: relative;
   overflow: hidden;
 }
+.lineScale {
+  display: flex;
+  align-self: center;
+  flex: none;
+  background: #edf4f1;
+  border-radius: 14px;
+  margin: 4px auto 8px;
+  color: #155d53;
+}
+.lineScale button {
+  height: 40px;
+  min-width: 40px;
+  padding: 0 9px;
+  color: inherit;
+  font-size: 14px;
+}
+.lineScale button:nth-child(2) {
+  width: 60px;
+}
+.lineScale svg {
+  width: 18px;
+}
 .lineViewport {
   position: absolute;
   inset: 0;
-  overflow: auto hidden;
+  overflow: auto;
   overscroll-behavior: none;
   scrollbar-width: none;
   overflow-anchor: none;
-  touch-action: pan-x;
+  touch-action: pan-x pan-y;
 }
 .lineViewport::-webkit-scrollbar {
   display: none;

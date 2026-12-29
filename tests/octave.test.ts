@@ -7,7 +7,7 @@ import type { Bar } from '../src/model.ts'
 const w = 1240,
   h = 640
 const columns = [265, 325, 415, 485, 570, 650, 740, 820, 900, 1000, 1120]
-function page(marked: boolean) {
+function page(marked: boolean, interrupted = false) {
   const c = createCanvas(w, h).getContext('2d')
   c.fillStyle = 'white'
   c.fillRect(0, 0, w, h)
@@ -38,7 +38,10 @@ function page(marked: boolean) {
   if (marked) {
     mark(305, 338, 7)
     mark(640, 338, 11)
-    mark(560, 60, 8)
+    if (interrupted) {
+      mark(255, 60, 16)
+      for (let i = 0; i < 12; i++) c.fillRect(625 + i * 18, 60, 12, 1)
+    } else mark(560, 60, 8)
     mark(965, 338, 9, false)
   }
   return c.getImageData(0, 0, w, h).data
@@ -62,4 +65,10 @@ test('两段左手 8va 分别起止，右手独立，无前缀的虚线不移调
     assert.deepEqual(pitches(refreshed, y), expected)
     assert.deepEqual(pitches(retimePage(data, w, h, refreshed, 4).bars, y), expected)
   }
+})
+test('八度虚线间距局部变宽后继续移调，终点外不移调', () => {
+  const base = pitches(readPage(page(false), w, h).bars, 180)
+  const shifted = pitches(readPage(page(true, true), w, h).bars, 180)
+  assert.equal(shifted[7] - base[7], 12)
+  assert.equal(shifted[8], base[8])
 })

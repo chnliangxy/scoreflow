@@ -208,17 +208,16 @@ function App() {
             <div className="featuredText">
               <div className="eyebrow">
                 <AudioLines size={17} />
-                {featured.opened ? '继续阅读' : '最近添加'}
+                {featured.opened ? '最近打开' : '最近添加'}
               </div>
               <h1>{featured.title}</h1>
               <p>
-                {featured.author && featured.author + '　·　'}第 {featured.page + 1} / {featured.pages.length}{' '}
-                页
+                {featured.author && featured.author + '　·　'}共 {featured.pages.length} 页
               </p>
               <div className="featureActions">
                 <button className="primary" onClick={() => open(featured)}>
                   <BookOpen size={18} />
-                  {featured.opened ? '继续看谱' : '打开曲谱'}
+                  打开曲谱
                 </button>
               </div>
             </div>

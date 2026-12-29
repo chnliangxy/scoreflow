@@ -47,7 +47,7 @@ function systems(page: Page) {
   })
 }
 
-export function stripLayout(pages: Page[], width: number, height: number) {
+export function stripLayout(pages: Page[], width: number, height: number, zoom = 1) {
   const systemsByPage = pages.flatMap((p, page) => systems(p).map((row) => ({ ...row, page })))
   const widths = pages.flatMap((p) => p.bars.map((b) => b.w / p.w)).sort((a, b) => a - b)
   // Keep the same scale and staff baseline when crossing page boundaries.
@@ -58,10 +58,12 @@ export function stripLayout(pages: Page[], width: number, height: number) {
     above = Math.max(above, row.axis / w)
     below = Math.max(below, (row.fit.height - row.axis) / w)
   }
-  const fullWidth = Math.min(
-    Math.max(1, height - 12) / Math.max(0.01, above + below),
-    width / Math.max(0.15, widths[Math.floor(widths.length / 2)] ?? 1),
-  )
+  const fullWidth =
+    zoom *
+    Math.min(
+      Math.max(1, height - 12) / Math.max(0.01, above + below),
+      width / Math.max(0.15, widths[Math.floor(widths.length / 2)] ?? 1),
+    )
   const baseline = (height + (above - below) * fullWidth) / 2
   const measures: StripMeasure[] = []
   const lookup = new Map<Bar, StripMeasure>()
@@ -92,7 +94,9 @@ export function stripLayout(pages: Page[], width: number, height: number) {
       height: fit.height * scale,
     }
   })
-  return { rows, measures, lookup, length: x + width * 0.94 }
+  const extra = Math.ceil(Math.max(0, (fullWidth * (above + below) - height) / 2))
+  for (const row of rows) row.top += extra
+  return { rows, measures, lookup, length: x + width * 0.94, extra }
 }
 
 // Each listening window occupies the left half. Use fixed boundaries

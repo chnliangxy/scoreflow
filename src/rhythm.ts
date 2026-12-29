@@ -775,9 +775,9 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel, staves?:
 
 // A narrow opening measure can carry only the upbeat. Fit it after the
 // following bars have inherited the printed meter and before resolving ties.
-export function fitPickup(bars: Bar[], upper: number, lower: number, d: number, pixel: Pixel) {
+export function fitPickup(bars: Bar[], upper: number, lower: number, d: number, pixel: Pixel, later = false) {
   const [first, next] = bars
-  if (!first || !next || first.row !== 0 || next.row !== 0 || !first.notes.length) return
+  if (!first || !next || (!later && first.row !== 0) || next.row !== first.row || !first.notes.length) return
   if (first.notes.some((n) => n.changed || n.added || n.mute || n.grace || n.roll)) return
   // The printed time signature and its padding can make a short
   // opening run look as wide as the complete measure after it.
@@ -895,6 +895,8 @@ export function fitPickup(bars: Bar[], upper: number, lower: number, d: number, 
       if (rest === 0.25) break
     }
   }
+  if (later && (connected.size !== first.notes.length || end > 1 || rest || heads.some((m) => m.beams < 2)))
+    return
   if (end + rest >= first.beats) return
   first.beats = end + rest
   first.notes = heads.map(({ n, duration }) => {

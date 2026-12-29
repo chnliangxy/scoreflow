@@ -11,6 +11,7 @@ type Props = Pick<
   pages: Page[]
   width: number
   height: number
+  zoom: number
   cursor?: number
   choose: (page: number, point: Point, width: number, bar: Bar) => void
   seek: (bar: Bar, note?: Note) => void
@@ -20,6 +21,7 @@ export function SingleLine({
   pages,
   width,
   height,
+  zoom,
   cursor,
   choose,
   seek,
@@ -30,7 +32,7 @@ export function SingleLine({
   black,
   listen,
 }: Props) {
-  const layout = useMemo(() => stripLayout(pages, width, height), [pages, width, height])
+  const layout = useMemo(() => stripLayout(pages, width, height, zoom / 100), [pages, width, height, zoom])
   const viewport = useRef<HTMLDivElement>(null)
   const measure = current && layout.lookup.get(current)
   const target = measure ? stripOffset(measure, width, cursor, listen) : 0
@@ -39,6 +41,7 @@ export function SingleLine({
   const timer = useRef<number | undefined>(undefined)
   const manual = useRef(false)
   const touching = useRef(false)
+  const touchLeft = useRef(0)
   const [revision, bump] = useState(0)
   const latestSeek = useRef(seek)
   latestSeek.current = seek
@@ -47,6 +50,7 @@ export function SingleLine({
     const resized = previous.current !== layout
     previous.current = layout
     if (resized) {
+      el.scrollTop = layout.extra
       manual.current = false
       touching.current = false
       clearTimeout(timer.current)
@@ -99,12 +103,10 @@ export function SingleLine({
       className="lineViewport"
       ref={viewport}
       aria-label="单行演奏谱面"
-      onTouchStart={() => {
+      onTouchStart={(e) => {
+        touchLeft.current = e.currentTarget.scrollLeft
         touching.current = true
         clearTimeout(timer.current)
-      }}
-      onTouchMove={() => {
-        manual.current = true
       }}
       onTouchEnd={() => {
         touching.current = false
@@ -125,11 +127,11 @@ export function SingleLine({
       onScroll={(e) => {
         const left = e.currentTarget.scrollLeft
         if (Math.abs(left - windowX) > width * 0.45) setWindowX(left)
-        if (touching.current) manual.current = true
+        if (touching.current && Math.abs(left - touchLeft.current) > 4) manual.current = true
         settle()
       }}
     >
-      <div className="lineTrack" style={{ width: layout.length }}>
+      <div className="lineTrack" style={{ width: layout.length, height: height + 2 * layout.extra }}>
         {layout.rows.map((row, i) => {
           if (row.left + row.width < windowX - width * 1.5 || row.left > windowX + width * 2.5) return null
           const isHere = !!current && row.bars.includes(current)
