@@ -2,6 +2,12 @@
 
 [返回项目首页](README.md) · [下载最新 Android 版](https://github.com/chnliangxy/scoreflow/releases/latest)
 
+## [0.2.30](https://github.com/chnliangxy/scoreflow/releases/tag/v0.2.30) 蓝牙 MIDI 搜索与权限提示
+
+- 部分安卓设备无法按 MIDI 服务筛选时，应用会自动改用普通蓝牙扫描，再从结果中筛选 MIDI 设备。
+- 搜索钢琴缺少权限时，应用会根据安卓版本提示如何允许「附近的设备」或「位置信息」。Android 9 至 11 还会检查系统定位服务是否开启。
+- 扫描失败时显示系统返回的错误码，方便排查连接问题。
+
 ## [0.2.28](https://github.com/chnliangxy/scoreflow/releases/tag/v0.2.28) 单行演奏缩放与识谱改进
 
 - 手机横屏使用单行演奏时，可放大乐谱，给接下来的小节留出预读空间。

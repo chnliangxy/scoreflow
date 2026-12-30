@@ -135,20 +135,33 @@ public final class PianoMidi {
         boolean ok = results.length > 0;
         for (int result : results) ok &= result == PackageManager.PERMISSION_GRANTED;
         if (ok) beginScan(permissionToken);
-        else error("蓝牙扫描需要附近设备权限，旧版安卓还需要定位权限");
+        else showPermissionHelp();
     }
 
-    private void beginScan(int id) {
+    private void showPermissionHelp() {
+        String permission = Build.VERSION.SDK_INT >= 31 ? "附近的设备" : "位置信息";
+        error("请在系统设置中打开「自由钢琴谱 → 权限」，允许使用「" + permission + "」，然后返回刷新。");
+    }
+
+    private void beginScan(int id) { beginScan(id, true); }
+
+    private void beginScan(int id, boolean filtered) {
         try {
             BluetoothManager service = activity.getSystemService(BluetoothManager.class);
             BluetoothAdapter adapter = service == null ? null : service.getAdapter();
-            if (adapter == null || !adapter.isEnabled()) { error("请先开启手机蓝牙"); return; }
+            if (adapter == null || !adapter.isEnabled()) { error("请先开启设备蓝牙"); return; }
+            if (Build.VERSION.SDK_INT >= 28 && Build.VERSION.SDK_INT < 31 &&
+                !activity.getSystemService(android.location.LocationManager.class).isLocationEnabled()) {
+                error("请在系统设置中开启「定位服务」，然后返回刷新，重新搜索蓝牙钢琴。"); return;
+            }
             scanner = adapter.getBluetoothLeScanner();
+            if (scanner == null) { error("蓝牙扫描器不可用，请重新开启蓝牙"); return; }
             ScanFilter filter = new ScanFilter.Builder().setServiceUuid(
                 ParcelUuid.fromString("03b80e5a-ede8-4b33-a751-6ce34ec4c700")).build();
             callback = new ScanCallback() {
                 @Override public void onScanResult(int type, ScanResult result) {
                     if (!active(id) || callback != this) return;
+                    if (!filtered && !filter.matches(result)) return;
                     BluetoothDevice d = result.getDevice();
                     if (!nearby.containsValue(d)) {
                         nearby.put("ble:"+(++nextBleId),d);
@@ -156,13 +169,19 @@ public final class PianoMidi {
                     }
                 }
                 @Override public void onScanFailed(int code) {
-                    if (active(id) && callback == this) error("蓝牙扫描失败，请稍后重试");
+                    if (!active(id) || callback != this) return;
+                    if (filtered && code >= 2 && code <= 5) {
+                        stopScan();
+                        beginScan(id, false);
+                    } else error("蓝牙扫描失败（Android " + code + "），请稍后重试");
                 }
             };
-            scanner.startScan(Collections.singletonList(filter), new ScanSettings.Builder()
+            ScanCallback current = callback;
+            scanner.startScan(filtered ? Collections.singletonList(filter) : null, new ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),callback);
-            ui.postDelayed(() -> { if (active(id)) { stopScan(); emit(id,"done","",0); } },12000);
-        } catch (RuntimeException e) { error("无法扫描蓝牙 MIDI，请检查蓝牙和权限"); }
+            ui.postDelayed(() -> { if (active(id) && callback == current) { stopScan(); emit(id,"done","",0); } },12000);
+        } catch (SecurityException e) { showPermissionHelp(); }
+        catch (RuntimeException e) { error("无法扫描蓝牙 MIDI（" + e.getClass().getSimpleName() + "）"); }
     }
 
     @JavascriptInterface public void open(int id, String key) {
