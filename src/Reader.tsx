@@ -89,7 +89,7 @@ export function Reader({ initial, close }: Input) {
   const [keyboard, showKeyboard] = useState(localStorage.pianoKeyboard !== 'no')
   const [sustain, setSustain] = useState(localStorage.pianoSustain === 'yes')
   const pedal = useRef(sustain)
-  const [horizontal, setHorizontal] = useState(localStorage.turnDirection === 'horizontal')
+  const [horizontal, setHorizontal] = useState(localStorage.turnDirection !== 'vertical')
   const swipe = useRef<{ x: number; y: number; top: boolean; bottom: boolean } | null>(null)
   const [dual, dualTo] = useState(localStorage.dual !== 'no')
   const [size, resize] = useState({ w: innerWidth, h: innerHeight })
@@ -682,7 +682,10 @@ export function Reader({ initial, close }: Input) {
                 disabled={!hasNotes}
                 onClick={() => toggle('speed')}
               >
-                <b>♩ {s.bpm}</b>
+                <b>
+                  ♩ {s.bpm}
+                  <ChevronDown size={12} />
+                </b>
                 <small>调速</small>
               </button>
             </div>
@@ -1022,8 +1025,8 @@ export function Reader({ initial, close }: Input) {
                   setPreview(null)
                 }}
               >
-                <option value="vertical">上下衔接</option>
                 <option value="horizontal">左右衔接</option>
+                <option value="vertical">上下衔接</option>
               </select>
             </label>
             <button aria-pressed={s.black} onClick={() => update({ black: !s.black })}>

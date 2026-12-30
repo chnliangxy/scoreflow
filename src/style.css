@@ -689,7 +689,19 @@ h2 span {
   background: #f3f7f5;
   padding-right: 4px;
 }
+.playGroup .bpm b {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.playGroup .bpm[aria-expanded="true"] {
+  background: #d3ebe4;
+}
 .playGroup .bpm {
+  color: #155d53;
+  background: #edf6f3;
+  box-shadow: inset 0 0 0 1px #aacdc4;
+  border-radius: 12px;
   min-width: 54px;
   line-height: 1.25;
   font-variant-numeric: tabular-nums;

@@ -200,3 +200,18 @@ test('同排双附点延长原时值的四分之三，错行的点不合并', ()
     )
   }
 })
+
+test('同音双声部符干略错开时只起奏一次，独立符干仍分别起奏', () => {
+  for (const offset of [0, 5]) {
+    const notes = [90, 114 + offset].map((x) => ({ x, y: 140, m: 60, t: 0, d: 1 }))
+    const bar: Bar = { x: 0, y: 0, w: 300, h: 300, row: 0, beats: 4, notes }
+    timeBar(bar, 20, 100, (x, y) =>
+      Number(
+        (x === (y < 140 ? 101 : 103 + offset) && Math.abs(y - 140) < 60) ||
+          (x - 90) ** 2 + (y - 140) ** 2 < 96,
+      ),
+    )
+    assert.equal(bar.notes.length, offset ? 2 : 1)
+    if (!offset) assert.equal(bar.notes[0].d, 2)
+  }
+})

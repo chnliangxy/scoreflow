@@ -744,17 +744,26 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel, staves?:
   // A filled and an open head sharing a two-direction stem denote
   // simultaneous voices on one key. Keep the longer release.
   for (const m of [...marks]) {
-    if (m.hollow || m.beams > 1 || m.n.changed || m.n.added) continue
+    if (m.hollow || m.n.changed || m.n.added || m.n.mute) continue
     const { x, y } = m.n
     for (const side of [-1, 1]) {
       const other = marks.find(
-        (o) => o.hollow && Math.abs(o.n.y - y) < 0.2 * d && Math.abs(o.n.x - x - side * 1.08 * d) < 0.25 * d,
+        (o) => o.hollow && Math.abs(o.n.y - y) < 0.2 * d && Math.abs(o.n.x - x - side * 1.12 * d) < 0.29 * d,
       )
       const centre = other?.n.x ?? x + side * 1.06 * d
       const shared = [0.45, 0.5, 0.55, 0.6].some((dx) =>
         [-1, 1].every((dir) => [0.6, 1, 1.4, 1.8].every((v) => pixel(x + side * dx * d, y + dir * v * d))),
       )
-      if (!shared) continue
+      // Engravers can offset the two stems by a stroke width. Require
+      // both continuous stems on the facing edges for this looser match.
+      const facing =
+        other &&
+        m.stem &&
+        other.stem &&
+        m.stem.dir === -side &&
+        other.stem.dir === side &&
+        Math.abs(m.stem.x - other.stem.x) <= 0.23 * d
+      if (!facing && (!shared || m.beams > 1)) continue
       if (
         !other &&
         ![-1, 1].every(
@@ -762,7 +771,7 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel, staves?:
         )
       )
         continue
-      if (other && (other.n.changed || other.n.added)) continue
+      if (other && (other.n.changed || other.n.added || other.n.mute || other.n.m !== m.n.m)) continue
       m.duration = 2 * dotFactor(other?.dots.length ?? 0)
       m.beams = 0
       if (other) marks.splice(marks.indexOf(other), 1)
