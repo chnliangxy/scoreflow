@@ -1,6 +1,6 @@
 {
   "name": "scoreflow",
-  "version": "0.2.30",
+  "version": "0.2.39",
   "license": "MIT",
   "private": true,
   "type": "module",

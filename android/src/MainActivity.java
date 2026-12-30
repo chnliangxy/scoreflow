@@ -165,10 +165,19 @@ public final class MainActivity extends Activity {
                     }
                 }
                 readerFullscreen = enabled;
-                setRequestedOrientation(enabled
-                    ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                if (!enabled) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
                 applyReaderFullscreen();
+            });
+        }
+
+        @JavascriptInterface public void setReaderOrientation(String mode) {
+            runOnUiThread(() -> {
+                if (!readerFullscreen || isFinishing() || isDestroyed() || !INDEX.equals(web.getUrl())) return;
+                setRequestedOrientation("portrait".equals(mode)
+                    ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    : "landscape".equals(mode)
+                    ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
             });
         }
 

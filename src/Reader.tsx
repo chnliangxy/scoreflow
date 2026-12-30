@@ -97,6 +97,7 @@ export function Reader({ initial, close }: Input) {
     page: 0,
     beat: 0,
   })
+  const exportDialog = useRef<HTMLDialogElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const live = useRef(true)
   const history = useRef<{ page: number; ink?: Ink[]; bars?: Bar[] }[]>([])
@@ -372,6 +373,8 @@ export function Reader({ initial, close }: Input) {
     }
   }
   async function download() {
+    if (!exportDialog.current?.open || busy) return
+    exportDialog.current.close()
     resetUI()
     setBusy('正在导出标注版 PDF')
     try {
@@ -393,11 +396,23 @@ export function Reader({ initial, close }: Input) {
     measure()
     return () => observer.disconnect()
   }, [])
+  const readerFiles = (
+    window as Window & {
+      FolioFiles?: {
+        setReaderFullscreen?: (on: boolean) => void
+        setReaderOrientation?: (mode: string) => void
+      }
+    }
+  ).FolioFiles
+  const [orientation, setOrientation] = useState(() => {
+    const mode = localStorage.readerOrientation
+    return mode === 'landscape' || mode === 'portrait' ? mode : 'auto'
+  })
   useEffect(() => {
     live.current = true
-    const files = (window as Window & { FolioFiles?: { setReaderFullscreen?: (on: boolean) => void } })
-      .FolioFiles
+    const files = readerFiles
     files?.setReaderFullscreen?.(true)
+    files?.setReaderOrientation?.(orientation)
     const hide = (event: Event) => {
       if (document.hidden || event.type === 'folio-background') {
         stop()
@@ -524,6 +539,7 @@ export function Reader({ initial, close }: Input) {
   }, [mode, playing ? s.bpm : 0, score, input])
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
+      if (exportDialog.current?.open) return
       if (ev.key === 'Escape') {
         if (panel === 'options' || panel === 'speed') panelTo('')
         else if (panel || tool) resetUI()
@@ -635,6 +651,25 @@ export function Reader({ initial, close }: Input) {
   )
   return (
     <div className={'reader' + (pure ? ' pure' : '')}>
+      <dialog
+        className="dialog exportDialog"
+        ref={exportDialog}
+        aria-labelledby="exportTitle"
+        aria-describedby="exportHint"
+      >
+        <h3 id="exportTitle">导出 PDF</h3>
+        <p id="exportHint">
+          将整份曲谱（共 {s.pages.length} 页）导出为 PDF，保留手写标注{s.black ? '和黑键标注' : ''}
+          。原曲谱不会改变。
+          {import.meta.env.MODE === 'tablet' ? '生成后请选择保存位置。' : '生成后将自动下载。'}
+        </p>
+        <div className="exportActions">
+          <button onClick={() => exportDialog.current?.close()}>取消</button>
+          <button className="primary" onClick={download}>
+            确认导出
+          </button>
+        </div>
+      </dialog>
       {!single && !pure && (
         <header className="readerHead">
           <button aria-label="返回曲谱库" title="返回曲谱库" disabled={busy === '正在保存'} onClick={leave}>
@@ -691,6 +726,15 @@ export function Reader({ initial, close }: Input) {
             </div>
           </div>
           <div className="topActions">
+            <button
+              title="导出 PDF"
+              aria-label="导出标注版 PDF"
+              disabled={!!busy}
+              onClick={() => exportDialog.current?.showModal()}
+            >
+              <Download />
+              <span>导出 PDF</span>
+            </button>
             <button
               title="编辑"
               aria-label="编辑"
@@ -874,8 +918,10 @@ export function Reader({ initial, close }: Input) {
               {Array.from({ length: Math.min(span, count - start) }, (_, j) => start + j).map((i) => {
                 const sheet = s.pages[i]
                 const fit = fits[i]
-                const width = columnWidth * zoom
-                const height = fit.displayHeight * zoom
+                // Keep both leaves inside the usable height after a landscape resize.
+                const scale = double && size.h > 0 ? Math.min(1, size.h / fit.displayHeight) : zoom
+                const width = columnWidth * scale
+                const height = fit.displayHeight * scale
                 return (
                   <div key={i} data-page={i} style={{ width, height }}>
                     <Paper
@@ -999,17 +1045,29 @@ export function Reader({ initial, close }: Input) {
       {panel === 'options' && (
         <section className="popover options" aria-label="读谱设置">
           <div className={'optionGrid' + (count === 1 ? ' singlePageOptions' : '')}>
-            <div className="zoomGroup" role="group" aria-label="谱面缩放">
-              <button disabled={zoom <= 1} aria-label="缩小" onClick={() => zoomBy(-0.2)}>
-                <Minus />
-              </button>
-              <button title="恢复原始大小" onClick={() => zoomTo(1)}>
-                {Math.round(zoom * 100)}%
-              </button>
-              <button disabled={zoom >= 2.6} aria-label="放大" onClick={() => zoomBy(0.2)}>
-                <Plus />
-              </button>
-            </div>
+            {readerFiles?.setReaderOrientation && (
+              <label className="turnDirection readerOrientation">
+                读谱方向
+                <span>
+                  {orientation === 'landscape' ? '横屏' : orientation === 'portrait' ? '竖屏' : '自动'}
+                  <ChevronDown size={16} />
+                </span>
+                <select
+                  aria-label="读谱方向"
+                  value={orientation}
+                  onChange={(e) => {
+                    const mode = e.target.value
+                    localStorage.readerOrientation = e.target.value
+                    setOrientation(mode)
+                    readerFiles.setReaderOrientation?.(mode)
+                  }}
+                >
+                  <option value="auto">自动旋转</option>
+                  <option value="landscape">固定横屏</option>
+                  <option value="portrait">固定竖屏</option>
+                </select>
+              </label>
+            )}
             <label className="turnDirection">
               自动翻页
               <span>
@@ -1067,10 +1125,17 @@ export function Reader({ initial, close }: Input) {
               <Waves />
               延音踏板
             </button>
-            <button className="exportScore" aria-label="导出标注版 PDF" disabled={!!busy} onClick={download}>
-              <Download />
-              导出 PDF
-            </button>
+            <div className="zoomGroup" role="group" aria-label="谱面缩放">
+              <button disabled={zoom <= 1} aria-label="缩小" onClick={() => zoomBy(-0.2)}>
+                <Minus />
+              </button>
+              <button title="恢复原始大小" onClick={() => zoomTo(1)}>
+                {Math.round(zoom * 100)}%
+              </button>
+              <button disabled={zoom >= 2.6} aria-label="放大" onClick={() => zoomBy(0.2)}>
+                <Plus />
+              </button>
+            </div>
             <button className="finishOptions" title="关闭设置" onClick={() => panelTo('')}>
               <Check />
               完成

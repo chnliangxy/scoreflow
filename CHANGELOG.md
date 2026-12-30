@@ -2,6 +2,12 @@
 
 [返回项目首页](README.md) · [下载最新 Android 版](https://github.com/chnliangxy/scoreflow/releases/latest)
 
+## [0.2.39](https://github.com/chnliangxy/scoreflow/releases/tag/v0.2.39) 读谱方向与 PDF 导出确认
+
+- 在读谱设置中可选择自动旋转、固定横屏或固定竖屏。应用会记住选择，返回曲谱库后恢复自动旋转。
+- 横屏双页显示会按可用高度调整谱面大小，减少上下裁切。
+- 「导出 PDF」移到顶部编辑按钮左侧。导出前会显示页数和标注说明，点击「确认导出」后才生成文件。
+
 ## [0.2.30](https://github.com/chnliangxy/scoreflow/releases/tag/v0.2.30) 蓝牙 MIDI 搜索与权限提示
 
 - 部分安卓设备无法按 MIDI 服务筛选时，应用会自动改用普通蓝牙扫描，再从结果中筛选 MIDI 设备。
