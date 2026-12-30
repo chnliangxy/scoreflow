@@ -25,6 +25,7 @@ export type Bar = Point & {
   signature?: string
   notes: Note[]
   repeat?: string
+  continues?: boolean // no closing barline before the next system
   firstEnding?: boolean // one-measure volta ending at a backward repeat
 }
 export type Ink = { color: string; size: number; points: Point[]; label?: string }
@@ -64,6 +65,7 @@ export type Entry = {
   bar: Bar
   start: number
   number: number
+  segment?: number // physical position when printed bars span systems
 }
 export type Attack = { at: number; notes: Note[]; entry: Entry }
 export const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n))
@@ -76,17 +78,21 @@ export function timeline(pages: Pick<Page, 'bars'>[]) {
   let total = 0,
     repeatStart = 0
   let signature: string | undefined
+  let number = 1
   const original = pages.flatMap((p, page) =>
     p.bars.map((bar, index) => {
       signature = bar.signature ?? signature
-      return { page, index, bar, signature }
+      const printed = number
+      if (!bar.continues) number++
+      return { page, index, bar, signature, number: printed }
     }),
   )
   // A bass note can sustain through more than 24 accompaniment attacks.
   // Preserve overlapping voices of the same pitch until their releases.
   const voices = new Map<number, { n: Note; at: number }[]>()
   function add(i: number) {
-    const entry = { ...original[i], number: i + 1, start: total }
+    const entry: Entry = { ...original[i], start: total }
+    if (entry.number !== i + 1) entry.segment = i + 1
     entries.push(entry)
     for (const note of [...entry.bar.notes].sort((a, b) => a.t - b.t)) {
       if (note.mute || note.t >= entry.bar.beats) continue
@@ -102,8 +108,8 @@ export function timeline(pages: Pick<Page, 'bars'>[]) {
       const n = { ...note }
       active.unshift({ at, n })
       voices.set(note.m, active)
-      if (attacks.at(-1)?.at !== at) attacks.push({ at, notes: [], entry })
-      attacks.at(-1)!.notes.push(n)
+      if (attacks[attacks.length - 1]?.at !== at) attacks.push({ at, notes: [], entry })
+      attacks[attacks.length - 1]!.notes.push(n)
     }
     total += entry.bar.beats
   }
@@ -134,7 +140,7 @@ export function atBeat<T>(seq: T[], beat: number, key: (t: T) => number): T | un
 export function firstPassBeat(entries: Entry[], beat: number) {
   const active = atBeat(entries, beat, (e) => e.start)
   if (!active || beat >= active.start + active.bar.beats) return beat
-  const first = entries.find((e) => e.number === active.number)!
+  const first = entries.find((e) => (e.segment ?? e.number) === (active.segment ?? active.number))!
   return first === active ? beat : first.start + (beat - active.start)
 }
 

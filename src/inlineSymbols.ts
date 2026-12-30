@@ -77,6 +77,9 @@ export function keySignature(
     cancel = 0
   if (!header) {
     for (const v of previous > 0 ? sharp : flat) {
+      // Only the previous key can be cancelled. Adjacent sharps in the
+      // new key can otherwise look like the two strokes of another natural.
+      if (previous && cancel >= Math.abs(previous)) break
       const x = pair(at, v, true)
       if (!x) break
       cancel++
@@ -150,8 +153,46 @@ export function graceHeads(bar: Bar, a: Staff, b: Staff, pixel: Pixel) {
           )
             continue
           if (!near(0.2, 0.55) || ![0.85, 1, 1.15, 1.3].some((t) => near(0.52, t))) continue
+          // A clef curve is much thicker than a grace stem and
+          // a sharp has a second parallel upright through the head.
+          const shaft = (u: number, v: number) => pixel(stem + u * d, y + v * d)
+          let parallel = false
+          for (let col = stem - Math.round(0.7 * d); col <= stem - 0.27 * d; col++) {
+            if ([-0.62, -0.43, -0.24, 0, 0.2, 0.35].every((v) => pixel(col, y + v * d))) parallel = true
+          }
+          if (parallel) continue
+          if (
+            [-0.46, -0.62, -0.78].filter(
+              (v) => [-0.21, -0.14, -0.07, 0, 0.07, 0.14, 0.21].filter((u) => shaft(u, v)).length >= 5,
+            ).length >= 2
+          )
+            continue
+          // The tail of a clef, a flag or an arpeggio continues below
+          // the supposed oval. A genuine up-stem leaves white space.
+          if (
+            [0.34, 0.44, 0.54, 0.64].every(
+              (v) => [-0.4, -0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3, 0.4].filter((u) => ink(u, v)).length >= 2,
+            )
+          )
+            continue
+          if ([0.55, 0.68, 0.8].every((u) => [-0.12, 0.12].every((v) => ink(u, v)))) continue
+          // The shaft of a normal note can end in a beam. A small
+          // oval has a clear left edge above and below the staff rule.
+          if ([-0.14, 0.14].some((v) => [-0.45, -0.56, -0.67].every((u) => ink(u, v)))) continue
           // A crossbar and upright of a sharp can look like a grace
           // head and stem. Do not use the same ink for both symbols.
+          // A neighbouring chord tone may own the accidental even
+          // when the current anchor has no sign of its own.
+          if (
+            bar.notes.some(
+              (n) =>
+                Math.abs(n.x - anchor.x) < 0.25 * d &&
+                Math.abs(n.y - y) < 0.8 * d &&
+                n.x - x < 1.9 * d &&
+                accidental(n.x, n.y, d, bar.x, pixel) !== undefined,
+            )
+          )
+            continue
           if (anchor.x - x < 1.9 * d && accidental(anchor.x, anchor.y, d, bar.x, pixel) !== undefined)
             continue
           result.push({
@@ -173,4 +214,44 @@ export function graceHeads(bar: Bar, a: Staff, b: Staff, pixel: Pixel) {
     }
   }
   return result
+}
+
+export function slashedHeads(bar: Bar, d: number, pixel: Pixel) {
+  // A large grace may already have been detected as a regular note.
+  // Classify it before assigning the beat grid to the main voice.
+  return bar.notes.filter((n) => {
+    if (n.added || n.changed || n.mute || n.grace) return false
+    if (!bar.notes.some((o) => o.x - n.x > 1.25 * d && o.x - n.x < 2.55 * d && Math.abs(o.y - n.y) < 1.1 * d))
+      return false
+    if (![-1, 1].every((v) => pixel(n.x, n.y + v * 0.18 * d))) return false
+    if (![-1, 1].some((v) => [0.39, 0.45].some((t) => !pixel(n.x, n.y + v * t * d)))) return false
+    for (let stem = Math.round(n.x + 0.27 * d); stem <= n.x + 0.52 * d; stem++) {
+      let length = 0
+      while (length < 3 * d && pixel(stem, n.y - length)) length++
+      if (length < 1.9 * d || length > 2.95 * d) continue
+      const ink = (u: number, v: number) => pixel(stem + u * d, n.y - length + v * d)
+      const near = (u: number, v: number) => [-0.08, 0, 0.08].some((dy) => ink(u, v + dy))
+      // A rising pair of beams also crosses a short stem on both
+      // sides. A detached flag leaves the left of its tip clear.
+      if (
+        [0, 0.18, 0.36].some((slope) =>
+          [0.13, 0.24, 0.35, 0.46].some((v) =>
+            [-0.35, -0.55, -0.75].every((u) => [-0.1, 0.1].every((dy) => ink(u, v - slope * u + dy))),
+          ),
+        )
+      )
+        continue
+      if (!near(0.22, 0.52) || ![1.1, 1.3, 1.5, 1.7].some((v) => near(0.62, v))) continue
+      if (
+        [1.05, 1.15, 1.25, 1.35, 1.45].some(
+          (v) =>
+            [-0.37, -0.21, 0.24, 0.5, 0.66].every((u) => near(u, v - 0.65 * u)) &&
+            !ink(-0.32, v - 0.38) &&
+            !ink(-0.32, v + 0.4),
+        )
+      )
+        return true
+    }
+    return false
+  })
 }

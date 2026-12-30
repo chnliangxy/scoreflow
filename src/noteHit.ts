@@ -34,9 +34,15 @@ export function noteAt(
   if (!best || !active) return best
 
   // Repeats duplicate the same physical notes. The difference between the
-  // timeline index and printed measure number is constant within a pass.
+  // timeline index and physical segment is constant within a pass.
   const index = entries.indexOf(active)
-  const samePass = entries[index + best.entry.number - active.number]
-  if (index >= 0 && samePass?.number === best.entry.number) best.entry = samePass
+  const samePass =
+    entries[index + (best.entry.segment ?? best.entry.number) - (active.segment ?? active.number)]
+  if (
+    index >= 0 &&
+    samePass &&
+    (samePass.segment ?? samePass.number) === (best.entry.segment ?? best.entry.number)
+  )
+    best.entry = samePass
   return best
 }

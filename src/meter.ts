@@ -202,6 +202,21 @@ export function readMeter(
       if (cols[cut] > 0.32 * d) return
       const p = read(x0, cut - 1, denominator ? '1' : '123'),
         q = read(cut + 1, x1, denominator ? '6' : '0123456789')
+      // A narrow 8 can match the 6 mask after removing the staff rule.
+      // Check for ink closing the upper loop on both printed numerators.
+      if (!denominator && p === '1' && q === '6') {
+        const closed = (s: Staff, pixel: Pixel) => {
+          let rows = 0
+          for (let j = Math.ceil(s.y + 0.52 * s.d); j <= s.y + 0.82 * s.d; j++) {
+            let strokes = 0
+            for (let x = l + cut + 1; x <= l + x1; x++)
+              if (pixel(x, j) > 0 && pixel(x - 1, j) === 0) strokes++
+            if (strokes === 2) rows++
+          }
+          return rows >= s.d * 0.16
+        }
+        if (closed(upper, a) && closed(lower, b)) return '18'
+      }
       if (p && q) return p + q
     }
     const n = Number(number(y, middle, false)),

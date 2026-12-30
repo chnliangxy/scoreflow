@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { measureAt, timeline, type Bar, type Note } from '../src/model.ts'
+import { firstPassBeat, measureAt, timeline, type Bar, type Note } from '../src/model.ts'
 import { noteAt } from '../src/noteHit.ts'
 
 function head(x: number, y: number, m: number, t = 0): Note {
@@ -54,4 +54,19 @@ test('Repeated measures resolve to the active pass even across a page boundary',
   assert.equal(noteAt(entries, 1, right, 1000, 720, entries[2])?.entry, entries[3])
   assert.equal(noteAt(entries, 0, left, 1000, 720, entries[3])?.entry, entries[2])
   assert.equal(noteAt(entries, 0, left, 1000, 720, entries[2])?.entry, entries[2])
+})
+
+test('跨页长小节保留同一编号，重奏和点选按谱面位置区分', () => {
+  const open = { ...bar(100, [head(200, 170, 64)], 'LEFT'), continues: true }
+  const end = bar(100, [head(240, 170, 72)], 'RIGHT')
+  const next = bar(500, [head(600, 170, 60)])
+  const { entries } = timeline([{ bars: [open] }, { bars: [end, next] }])
+  assert.deepEqual(
+    entries.map((e) => e.number),
+    [1, 1, 1, 1, 2],
+  )
+  assert.equal(firstPassBeat(entries, 5), 5)
+  assert.equal(firstPassBeat(entries, 13), 5)
+  assert.equal(noteAt(entries, 1, end.notes[0], 1000, 720, entries[2])?.entry, entries[3])
+  assert.equal(noteAt(entries, 0, open.notes[0], 1000, 720, entries[3])?.entry, entries[2])
 })

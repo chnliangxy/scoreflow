@@ -35,12 +35,15 @@ export class ScoreMatcher {
     this.heard = heard
     this.attacks = attacks
     attacks.forEach((a, i) => {
-      const n = a.entry.number
+      const n = a.entry.segment ?? a.entry.number
       // The same printed bars have two different attack ranges. A local
       // search must not confuse the two passes or bypass the return.
       const previous = attacks[i - 1]?.entry
-      if (previous && previous !== a.entry && n <= previous.number) {
-        const end = attacks.findIndex((item, j) => j > i && item.entry.number > previous.number)
+      if (previous && previous !== a.entry && n <= (previous.segment ?? previous.number)) {
+        const end = attacks.findIndex(
+          (item, j) =>
+            j > i && (item.entry.segment ?? item.entry.number) > (previous.segment ?? previous.number),
+        )
         this.repeats.push({ turn: i, end: end < 0 ? attacks.length : end })
       }
       if (!this.bars.has(n)) this.bars.set(n, [])
@@ -68,12 +71,12 @@ export class ScoreMatcher {
   }
   push(notes: number[], time: number) {
     if (!notes.length || !this.attacks.length) return
-    if (time - (this.recent.at(-1)?.time ?? time) > 2.5) {
+    if (time - (this.recent[this.recent.length - 1]?.time ?? time) > 2.5) {
       this.recent = []
       this.intervals = []
       this.misses = 0
     }
-    const last = this.recent.at(-1)
+    const last = this.recent[this.recent.length - 1]
     const next = this.attacks[this.next]
     // An independently detected key of a chord can arrive after the usual
     // onset window. Merge it only if it was missing from that chord.
@@ -104,11 +107,11 @@ export class ScoreMatcher {
       this.misses = Math.max(0, this.misses - 1)
     }
     this.heard?.(notes.slice(0, 4))
-    const prev = this.recent.at(-1)
+    const prev = this.recent[this.recent.length - 1]
     // A quick turn can repeat the just-confirmed principal note (B–C♯–B).
     // The upper/lower neighbor and return do not form a new phrase. Never
     // discard a written repetition or a chord containing the next key.
-    const anchor = this.recent.at(-2)
+    const anchor = this.recent[this.recent.length - 2]
     if (
       anchor?.matched !== undefined &&
       prev &&
@@ -129,7 +132,8 @@ export class ScoreMatcher {
     const event: Played = { notes, time }
     this.recent.push(event)
     this.recent = this.recent.filter((e) => time - e.time <= 5).slice(-8)
-    const bar = this.attacks[this.cursor].entry.number
+    const entry = this.attacks[this.cursor].entry
+    const bar = entry.segment ?? entry.number
     const indices: number[] = []
     // Once we have followed the performer, widen the search on a stall.
     // No clock-only advance: even a predicted position needs a new onset.
@@ -230,7 +234,7 @@ export class ScoreMatcher {
             const sameBar = this.attacks[this.cursor].entry === target.entry
             const direct = delta === 0 && exact
             const nearby = delta >= 0 && i <= limit
-            const outside = !nearby && target.entry.number > bar + 2
+            const outside = !nearby && (target.entry.segment ?? target.entry.number) > bar + 2
             const expectedDelay = period * (target.at - this.attacks[this.cursor].at)
             const inTime =
               expectedDelay > 0 &&

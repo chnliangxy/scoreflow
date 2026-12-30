@@ -1,7 +1,7 @@
 import { atBeat, timeline, type Page, type Sheet } from './model.ts'
 import { sameMeasure } from './scanUpgrade.ts'
 
-export const rhythmVersion = 22
+export const rhythmVersion = 24
 export const scanVersion = 5
 // The bundled guide has its own revisions. Do not rescan unrelated local PDFs.
 export const guideVersion = 5
@@ -52,7 +52,7 @@ function remapBeat(s: Sheet, pages: Page[]) {
   // A newly recognized repeat inserts entries ahead of the saved position.
   const occurrences = before.entries
     .slice(0, before.entries.indexOf(old) + 1)
-    .filter((e) => e.number === old.number).length
+    .filter((e) => e.page === old.page && e.index === old.index).length
   const page = pages[old.page]
   const found =
     page.bars.length === s.pages[old.page].bars.length

@@ -1,9 +1,11 @@
+import { shortRests } from './rests.ts'
+import { shortTripleBeam } from './shortBeam.ts'
 import { outerSteps, hasLedgerSupport, ledgers } from './ledger.ts'
-import { keySignature, graceHeads, firstEnding } from './inlineSymbols.ts'
-import { markArpeggios } from './arpeggio.ts'
+import { keySignature, graceHeads, firstEnding, slashedHeads } from './inlineSymbols.ts'
+import { markArpeggios, wave } from './arpeggio.ts'
 import { markTies } from './ties.ts'
 import { clefChanges } from './clefs.ts'
-import { accidental, applyAccidentals } from './accidentals.ts'
+import { accidental, applyAccidentals, displacedSigns } from './accidentals.ts'
 import { wholeHeads, stackedWholes } from './wholeHeads.ts'
 import { graceRuns } from './graceRun.ts'
 import { timeBar, fitPickup } from './rhythm.ts'
@@ -177,6 +179,7 @@ function setTiming(
   const right = repeatDots(bar.x + bar.w, -1, a, b, pixel)
   if (left || right) bar.repeat = left && right ? 'BOTH' : left ? 'LEFT' : 'RIGHT'
   if (right && firstEnding(bar, a, pixel)) bar.firstEnding = true
+  const displaced = displacedSigns(bar.notes, a.d, musicStart, pixel)
   // A rasterized sharp can produce a spurious hollow head at its centre.
   // Require the matching real head on the same staff step before timing.
   bar.notes = bar.notes.filter(
@@ -186,15 +189,61 @@ function setTiming(
       n.added ||
       !bar.notes.some((head) => {
         const gap = (head.x - n.x) / a.d
+        if (Math.abs(head.y - n.y) < 0.2 * a.d) {
+          if (gap > 2 && gap < 2.9 && displaced.get(head) === 1 && !displaced.has(n)) return true
+          // A displaced double sharp below a sharp can look like a head.
+          if (
+            gap > 1.65 &&
+            gap < 2.25 &&
+            [0.36, 0.42, 0.48].some((offset) => {
+              const center = n.x - offset * a.d
+              return (
+                pixel(center, n.y) &&
+                [-1, 1].every(
+                  (v) =>
+                    !pixel(center, n.y + v * 0.31 * a.d) &&
+                    [-1, 1].every(
+                      (u) =>
+                        pixel(center + u * 0.34 * a.d, n.y + v * 0.34 * a.d) &&
+                        pixel(center + u * 0.21 * a.d, n.y + v * 0.21 * a.d),
+                    ),
+                )
+              )
+            })
+          )
+            return true
+          // The intersection of a double sharp and an arpeggio can
+          // enclose a white centre. Verify the wave across the chord.
+          if (gap > 1.45 && gap < 2.2 && accidental(head.x, head.y, a.d, musicStart, pixel) === 2) {
+            const bottom = Math.max(
+              ...bar.notes
+                .filter((o) => Math.abs(o.x - head.x) < 0.2 * a.d && o.y - head.y < 6 * a.d)
+                .map((o) => o.y),
+            )
+            if (
+              bottom - head.y > 2 * a.d &&
+              [0.15, 0.25, 0.35, 0.45, 0.55].some((u) => wave(n.x - u * a.d, head.y, bottom, a.d, pixel))
+            )
+              return true
+          }
+        }
         return (
           gap > 0.72 &&
           gap < 1.65 &&
           Math.abs(head.y - n.y) < 0.2 * a.d &&
-          accidental(head.x, head.y, a.d, musicStart, pixel) === 1
+          accidental(head.x, head.y, a.d, musicStart, pixel) === 1 &&
+          // A real middle chord tone can touch a repeated note of
+          // the next voice. The sharp sits to the left of the stack.
+          ![-1, 1].every((side) =>
+            bar.notes.some(
+              (o) => Math.abs(o.x - n.x) < 0.18 * a.d && Math.abs(o.y - n.y - side * a.d) < 0.14 * a.d,
+            ),
+          )
         )
       }),
   )
   const runs = graceRuns(bar, [a, b], pixel)
+  const slashed = slashedHeads(bar, a.d, pixel)
   // A cue head or beam end may already have been counted at full size.
   const insideRun = (n: Note) =>
     runs.some(
@@ -206,10 +255,20 @@ function setTiming(
         n.y <= bottom,
     )
   if (runs.length) bar.notes = bar.notes.filter((n) => n.changed || n.added || n.mute || !insideRun(n))
+  if (slashed.length) bar.notes = bar.notes.filter((n) => !slashed.includes(n))
   timeBar(bar, a.d, (a.y + 4 * a.d + b.y) / 2, pixel, [a, b])
   const music = { ...bar, x: musicStart }
   const ornaments = graceHeads(music, a, b, pixel).filter((o) => !insideRun(o.grace))
   const mid = (a.y + 4 * a.d + b.y) / 2
+  for (const grace of slashed) {
+    const anchor = bar.notes.find(
+      (n) => n.x > grace.x + 1.1 * a.d && n.x < grace.x + 2.65 * a.d && Math.abs(n.y - grace.y) < 1.1 * a.d,
+    )
+    if (!anchor || insideRun(grace) || ornaments.some((o) => Math.abs(o.grace.x - grace.x) < 0.6 * a.d))
+      continue
+    grace.grace = true
+    ornaments.push({ grace, anchor })
+  }
   for (const { grace, anchor } of ornaments) {
     if (bar.notes.some((n) => n.grace && Math.abs(n.x - grace.x) < 0.6 * a.d)) continue
     const delay = Math.min(0.125, anchor.d / 3)
@@ -229,7 +288,24 @@ function setTiming(
     bar.notes.push(grace)
   }
   for (const { anchor, heads } of runs) {
-    if (!bar.notes.includes(anchor) || anchor.changed || anchor.added || anchor.t <= 0) continue
+    if (!bar.notes.includes(anchor) || anchor.changed || anchor.added) continue
+    if (anchor.t === 0) {
+      // At a bar start the ornaments borrow time from their own
+      // chord. Preserve the release and the other staff's downbeat.
+      const chord = bar.notes.filter((n) => n.t === 0 && !n.grace && n.y >= mid === anchor.y >= mid)
+      if (chord.some((n) => n.changed || n.added || n.mute)) continue
+      const step = Math.min(1 / 16, Math.min(...chord.map((n) => n.d)) / (heads.length + 1))
+      for (const n of chord) {
+        n.t = step * heads.length
+        n.d -= n.t
+      }
+      heads.forEach((n, i) => {
+        n.t = i * step
+        n.d = step
+        bar.notes.push(n)
+      })
+      continue
+    }
     const prev = bar.notes.filter((n) => n.t < anchor.t && n.y >= mid === anchor.y >= mid)
     const start = Math.max(0, ...prev.map((n) => n.t))
     const delay = Math.min(1 / 16, (anchor.t - start) / heads.length / 2)
@@ -326,6 +402,53 @@ function finishTies(
   pixel: (x: number, y: number) => number,
   firstPage: boolean,
 ) {
+  // A phrase change can split one compound measure over a line
+  // break. Two sextuplets and a final eighth fill the first pulse.
+  // Require the complementary rest and five sixteenths on the next line.
+  for (let i = 1; i < bars.length; i++) {
+    const left = bars[i - 1],
+      right = bars[i]
+    if (
+      left.row === right.row ||
+      left.beats !== 3 ||
+      right.beats !== 3 ||
+      right.signature ||
+      left.repeat ||
+      right.repeat ||
+      left.notes.length !== 13 ||
+      left.continues
+    )
+      continue
+    const a = staffs[left.row * 2],
+      b = staffs[left.row * 2 + 1],
+      next = staffs[right.row * 2]
+    const x = left.x + left.w,
+      mid = (a.y + 4 * a.d + b.y) / 2
+    if (
+      ![0.42, 0.48, 0.54, 0.6, 0.66].some((u) =>
+        [0.2, 0.45, 0.7].every((v) => pixel(x + u * a.d, a.y + (b.y - a.y) * v)),
+      )
+    )
+      continue
+    if (
+      !left.notes.every(
+        (n, j) => !n.grace && n.d === (j === 12 ? 0.5 : 0.125) && (j === 12 || n.y >= mid === j % 6 < 3),
+      )
+    )
+      continue
+    const top = right.notes.filter((n) => n.y < next.y + 6 * next.d)
+    if (!top.length || top.some((n) => n.grace || n.d !== 0.25) || !top.some((n) => n.t === 1)) continue
+    const rests = shortRests(next, right.x, top[0].x, pixel)
+    if (!rests.some((r) => r.duration === 0.25) || right.notes.some((n) => n.t + n.d > 1.25 + 1e-6)) continue
+    if ([...left.notes, ...right.notes].some((n) => n.changed || n.added || n.mute)) continue
+    left.notes.forEach((n, j) => {
+      n.t = j / 12
+      n.d = j === 12 ? 0.5 : 1 / 12
+    })
+    left.continues = true
+    left.beats = right.beats = 1.5
+    for (const n of right.notes) n.t += 0.25
+  }
   // A new phrase can start with a beamed pickup on a later system.
   // Validate both the printed beams and the short measure before shortening it.
   for (let i = 0; i + 1 < bars.length; i++) {
@@ -387,7 +510,7 @@ export function retimePage(
 ) {
   const ink = binary(data, w, h)
   const staffs = staffRows(data, w, h, [])
-  if (!staffs.length || staffs.length % 2 !== 0 || bars.at(-1)?.row !== staffs.length / 2 - 1)
+  if (!staffs.length || staffs.length % 2 !== 0 || bars[bars.length - 1]?.row !== staffs.length / 2 - 1)
     throw Error('谱行无法对齐')
   let beats = initialBeats
   const tools = symbols(data, ink, w)
@@ -509,14 +632,20 @@ export function readPage(
       end,
     ].sort((u, v) => u - v)
     let cuts = edges.filter((x, i) => i === 0 || x - edges[i - 1] > d * 0.85)
-    if (end - cuts.at(-1)! > d * 0.3) cuts.push(end)
+    if (end - cuts[cuts.length - 1]! > d * 0.3) cuts.push(end)
     // Candidate heads get their pitch once the key and meter of each bar are known.
     const notes: Note[] = []
     for (const s of [a, b]) {
       const lower = s === b
 
       const mid = (a.y + 4 * d + b.y) / 2
-      for (const { x, y } of wholeHeads(black, s, left, end)) {
+      for (const { x, y, k } of wholeHeads(black, s, left, end)) {
+        // A barline beside a wavy arpeggio can enclose a vertical stack
+        // of white gaps. Whole heads cannot straddle the barline itself.
+        if (cuts.some((cut, i) => i > 0 && Math.abs(x - cut) < 0.68 * d)) continue
+        // Between staves, italic ff/mf can outline an entire hollow head.
+        // A real distant whole note must have a ledger back to its staff.
+        if ((k <= -4 || k >= 12) && !ledgers(x, y, s, k < 0 ? -1 : 1, black)) continue
         if (lower ? y < mid : y >= mid) continue
         notes.push({
           x,
@@ -529,12 +658,14 @@ export function readPage(
         })
       }
       const pending: Note[] = []
+      const reduced: Note[] = []
       const crowded: { note: Note; score: number }[] = []
       for (let k = -outerSteps; k <= 8 + outerSteps; k++) {
         const y = s.y + (k * s.d) / 2
         // Independent line rounding can place both grids just outside the
         // midpoint. Allow overlap for ledger notes; deduplication runs below.
-        if (lower ? y < mid - 0.25 * d : y >= mid) continue
+        if (lower ? y < mid - 1.6 * d : y >= mid + d) continue
+        const across = lower ? y < mid - 0.25 * d : y >= mid
         const candidates: { x: number; score: number; vector: boolean }[] = []
         const small: { x: number; score: number }[] = []
         const vectors = paths.filter(
@@ -553,6 +684,7 @@ export function readPage(
           const x = vector ? vector.x + vector.w / 2 : left + pos * step
           if (x < left || x >= end) continue
           if (!black(x, y - 0.22 * d) && !black(x, y + 0.22 * d)) continue
+          if (across && ledgers(x, y, s, lower ? -1 : 1, black, true) < 2) continue
           if (!hasLedgerSupport(x, y, k, s, black)) continue
           let inside = 0,
             outside = 0,
@@ -563,6 +695,7 @@ export function readPage(
             outside += black(x + d * u * 1.32, y + d * v * 1.32)
           }
 
+          if (across && !lower && (inside < 15 || rim < 11)) continue
           // Cue-sized accompaniment may use the full staff spacing with
           // heads at 70–85% scale. Retain only a filled, bounded ellipse.
           if (
@@ -623,6 +756,19 @@ export function readPage(
               },
             })
           }
+          // Cue-sized notes in a cadenza may touch an accidental.
+          // Keep their solid cores for a second pass using the beam.
+          if (
+            !hollow &&
+            inside >= 10 &&
+            rim >= 4 &&
+            rim <= 12 &&
+            outside <= 10 &&
+            sample.every(([u, v]) => black(x + u * d * 0.49, y + v * d * 0.49)) &&
+            !black(x + 0.32 * d, y + 0.31 * d) &&
+            !black(x - 0.32 * d, y - 0.31 * d)
+          )
+            reduced.push({ x, y, m: 0, t: 0, d: 1, headW: 0.86 * d, headH: 0.74 * d })
           if (!hollow && (inside < 13 || outside > 9)) continue
           const score =
             (hollow ? rim : inside) * 2 - (openRim ? Math.min(outside, 4) : outside) + (vector ? 10 : 0)
@@ -644,7 +790,28 @@ export function readPage(
           if (!c.vector) {
             const up = stems(x + 0.32 * d, x + 0.67 * d, y - 1.74 * d, y - 0.23 * d, 0.88)
             const down = stems(x - 0.67 * d, x - 0.32 * d, y + 0.23 * d, y + 1.74 * d, 0.88)
-            if (!up.length && !down.length) {
+            // A steep ledger run may leave barely one space of exposed
+            // stem. Verify the beam extending sideways from its short tip.
+            const short =
+              !up.length &&
+              !down.length &&
+              k <= -4 &&
+              c.score >= 28 &&
+              stems(x + 0.4 * d, x + 0.63 * d, y - 1.14 * d, y - 0.23 * d, 0.98).some((cx) =>
+                [0.95, 1.05, 1.15, 1.25].some((v) =>
+                  [0.25, 0.6, 1, 1.35].every((u) =>
+                    [-0.1, 0.1].every((dy) => black(cx - u * d, y - (v + dy) * d)),
+                  ),
+                ),
+              )
+            const descending =
+              !up.length &&
+              !down.length &&
+              k < -1 &&
+              c.score >= 26 &&
+              sample.every(([u, v]) => black(x + u * d * 0.58, y + v * d * 0.58)) &&
+              shortTripleBeam(x, y, d, black)
+            if (!up.length && !down.length && !short && !descending) {
               // A displaced second touches the opposite edge of the stem.
               displaced = true
               if (
@@ -653,8 +820,25 @@ export function readPage(
               )
                 continue
             }
+            if (parallelBeams(x, y, d, black)) continue
             // Beams are filled across both sides of the proposed head.
             if (
+              // Repeated notes in opposing voices can touch on both
+              // sides. Distinct upright stems and a solid core survive.
+              !(
+                up.length &&
+                down.length &&
+                c.score >= 27 &&
+                sample.every(([u, v]) => black(x + u * d * 0.65, y + v * d * 0.65))
+              ) &&
+              // Thick ledger lines can fill both inner probes. A beam
+              // continues past the line, while a solid head narrows.
+              !(
+                k <= -2 &&
+                k % 2 === 0 &&
+                c.score >= 28 &&
+                [-1, 1].every((side) => [-0.26, 0.26].every((v) => !black(x + side * 0.82 * d, y + v * d)))
+              ) &&
               black(x - 0.82 * d, y - 0.12 * d) &&
               black(x + 0.82 * d, y - 0.12 * d) &&
               black(x - 0.82 * d, y + 0.12 * d) &&
@@ -706,6 +890,67 @@ export function readPage(
               headH: d * 0.74,
             })
             break
+          }
+        }
+      }
+      // Require a long, tightly spaced run on this staff, a real
+      // stem, and three compact beam strokes at its far end.
+      const line = notes.filter((n) => lower === n.y >= mid).sort((a, b) => a.x - b.x)
+      if (line.length >= 20) {
+        for (const n of reduced) {
+          if (notes.some((o) => Math.abs(n.x - o.x) < 0.85 * d && Math.abs(n.y - o.y) < 0.8 * d)) continue
+          const j = line.findIndex((o) => o.x > n.x)
+          if (j < 2 || j + 1 >= line.length) continue
+          const l = line[j - 1],
+            r = line[j]
+          const gap = (r.x - l.x) / d
+          if (gap < 2.6 || gap > 5.6 || Math.min(n.x - l.x, r.x - n.x) < 1.15 * d) continue
+          if (Math.abs(n.y - l.y) > 4 * d || Math.abs(n.y - r.y) > 4 * d) continue
+          const count = Math.round(gap / 1.6)
+          const position = ((n.x - l.x) * count) / (r.x - l.x)
+          if (Math.abs(position - Math.round(position)) > 0.17) continue
+          const stem = stems(n.x - 0.48 * d, n.x - 0.34 * d, n.y, n.y + 2.2 * d, 0.98)
+          if (
+            !stem.some((cx) => {
+              let tip = Math.round(n.y)
+              while (tip < n.y + 14 * d && black(cx, tip + 1)) tip++
+              if (tip - n.y < 2.2 * d) return false
+              return [-1, 1].some((dir) =>
+                [0.32, 0.52].every((u) => {
+                  const px = cx + dir * u * d
+                  return (
+                    [0.16, 0.69, 1.22].every((v) => black(px, tip - v * d)) &&
+                    [0.43, 0.96].some((v) => !black(px, tip - v * d))
+                  )
+                }),
+              )
+            })
+          )
+            continue
+          notes.push(n)
+        }
+      }
+      // Two voices may print a solid chord over a whole head with the
+      // stem ending at the top note. Require a complete chain of filled
+      // cores to the opposite stem, without inventing intermediate thirds.
+      for (const base of notes.slice()) {
+        if (base.headW !== d * 1.52 || Math.abs(base.y - s.y) > 6 * d) continue
+        for (const dir of [-1, 1]) {
+          for (let step = 1; step <= 4; step++) {
+            const y = base.y + dir * step * s.d
+            if (!sample.every(([u, v]) => black(base.x + u * d * 0.58, y + v * d * 0.58))) break
+            if ([-1, 1].some((side) => [-0.2, 0.2].every((v) => black(base.x + side * d * 0.84, y + v * d))))
+              break
+            if (
+              step < 2 ||
+              !pending.some((n) => Math.abs(n.x - base.x) < d * 0.18 && Math.abs(n.y - y) < d * 0.14)
+            )
+              continue
+            for (let j = 1; j <= step; j++) {
+              const cy = base.y + dir * j * s.d
+              if (!notes.some((n) => Math.abs(n.x - base.x) < d * 0.8 && Math.abs(n.y - cy) < d * 0.74))
+                notes.push({ x: base.x, y: cy, m: 0, t: 0, d: 1, headW: d * 1.08, headH: d * 0.94 })
+            }
           }
         }
       }
@@ -767,10 +1012,39 @@ export function readPage(
           continue
         notes.push({ x, y, m: 0, t: 0, d: 1, headW: d * 1.08, headH: d * 0.94 })
       }
+      // A cross-staff chord can hang to the right of an upward stem.
+      // The middle third touches the next voice at the same pitch.
+      for (const top of pending) {
+        const x = top.x,
+          y = top.y + s.d
+        if (!notes.some((o) => Math.abs(o.x - x) < 0.18 * d && Math.abs(o.y - y - s.d) < 0.14 * d)) continue
+        if (!notes.some((o) => Math.abs(o.x - x - d) < 0.18 * d && Math.abs(o.y - y) < 0.14 * d)) continue
+        if (!stems(x - 0.66 * d, x - 0.42 * d, top.y - 2.5 * d, top.y, 0.98).length) continue
+        if (![top.y, y].every((cy) => sample.every(([u, v]) => black(x + u * d * 0.55, cy + v * d * 0.55))))
+          continue
+        for (const cy of [top.y, y]) {
+          if (!notes.some((o) => Math.abs(o.x - x) < 0.8 * d && Math.abs(o.y - cy) < 0.74 * d))
+            notes.push({ ...top, y: cy })
+        }
+      }
       // Up-stem seconds are scanned before the normal head below them.
       for (const n of pending) {
         if (notes.some((o) => Math.abs(o.x - n.x) < 0.8 * d && Math.abs(o.y - n.y) < 0.74 * d)) continue
+        // Cross-staff beams can put a head on the reverse side of a
+        // stem with no neighbouring second. Require a solid, isolated oval.
+        const solid = sample.every(([u, v]) => black(n.x + u * d * 0.66, n.y + v * d * 0.66))
+        const clear =
+          solid &&
+          [-1, 1].every(
+            (side) =>
+              !black(n.x + side * 0.77 * d, n.y - 0.18 * d) &&
+              !black(n.x + side * 0.77 * d, n.y + 0.18 * d) &&
+              !black(n.x + side * 0.22 * d, n.y + side * 0.72 * d),
+          )
+        // A short partial beam above its real head shares the same stem.
+        const alignedHead = notes.some((o) => Math.abs(o.x - n.x) < 0.35 * d && Math.abs(o.y - n.y) < 4.8 * d)
         if (
+          (clear && !alignedHead) ||
           notes.some(
             (o) =>
               Math.abs(Math.abs(o.y - n.y) - 0.5 * d) < 0.2 * d &&
@@ -845,6 +1119,34 @@ export function readPage(
       }
       if (pendingMeter && !bar.signature) bar.signature = pendingMeter
       pendingMeter = undefined
+      // A free run can cross a system or page without a closing
+      // barline. Keep its page-local hit area and carry the printed number.
+      if (
+        i === cuts.length - 1 &&
+        cuts.length === 2 &&
+        !bar.repeat &&
+        bar.notes.length > beats * 10 &&
+        bar.notes.filter((n) => n.d <= 0.14).length > beats * 9 &&
+        !stems(end - 0.65 * d, end + 0.15 * d, a.y + 3 * d, b.y + d, 0.75).length
+      )
+        bar.continues = true
+      // A thin double rule may separate two phrases inside one measure.
+      // Keep both independent reads until the rests and beams prove a fit.
+      const prev = bars[bars.length - 1]
+      if (
+        prev &&
+        prev.row === bar.row &&
+        prev.beats === beats &&
+        !prev.repeat &&
+        !bar.repeat &&
+        !bar.signature &&
+        !change &&
+        !bar.firstEnding &&
+        Math.abs(prev.x + prev.w - x) < d * 0.1 &&
+        edges.some((u) => u - x > d * 0.35 && u - x < d * 0.8) &&
+        joinPhrases(prev, bar, a, b, black)
+      )
+        continue
       bars.push(bar)
     }
   }
@@ -858,6 +1160,30 @@ export function readPage(
     vectorHeads,
     tempo: tempo?.bpm,
   }
+}
+
+// A short chord, a rest and a regular run can complete one bar.
+// An up-flag on a shared head can obscure its two downward beams.
+function joinPhrases(first: Bar, run: Bar, a: Staff, b: Staff, pixel: (x: number, y: number) => number) {
+  const d = a.d,
+    notes = run.notes
+  if (!first.notes.length || notes.length < 4 || first.w > run.w * 0.75) return false
+  const mid = (a.y + 4 * d + b.y) / 2
+  if ([...first.notes, ...notes].some((n) => n.y >= mid || n.grace || n.tie)) return false
+  if (!first.notes.every((n) => n.t === 0 && n.d === 0.5)) return false
+  if (!notes.slice(1).every((n) => n.d === 0.25) || ![0.25, 0.5].includes(notes[0].d)) return false
+  const step = (notes[notes.length - 1].x - notes[0].x) / (notes.length - 1)
+  if (step < d || notes.some((n, i) => Math.abs(n.x - notes[0].x - i * step) > step * 0.18)) return false
+  const rests = shortRests(a, first.x, run.x, pixel)
+  if (rests.length !== 1 || rests[0].x < first.notes[0].x + d || rests[0].duration !== 0.5) return false
+  if (1 + notes.length * 0.25 !== first.beats) return false
+  notes.forEach((n, i) => {
+    n.t = 1 + i * 0.25
+    n.d = 0.25
+  })
+  first.notes.push(...notes)
+  first.w = run.x + run.w - first.x
+  return true
 }
 
 function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
@@ -924,10 +1250,14 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
     }
   }
 
-  function octave(s: Staff, minY = 0) {
+  function octave(s: Staff, minY = 0, belowStaff = false) {
     const { x, y, d, end } = s
     const ranges: { start: number; stop: number }[] = []
-    for (let j = Math.max(Math.ceil(minY), Math.round(y - 8 * d)); j < y - 1.5 * d; j++) {
+    const top = belowStaff
+      ? Math.round(y + 5.5 * d)
+      : Math.max(Math.ceil(minY), Math.round(y - (minY ? 8 : 11) * d))
+    const bottom = belowStaff ? Math.min(data.length / (4 * w), y + 11 * d) : y - 1.5 * d
+    for (let j = top; j < bottom; j++) {
       let first = 0,
         prev = 0,
         last = 0,
@@ -935,18 +1265,72 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
         regular = 0,
         thin = 0
       const finish = () => {
-        if (count < 4 || regular < (count - 1) * 0.55 || thin < count * 0.55) return
+        if (count < 3 || regular < (count - 1) * 0.7 || thin < count * 0.55) return
+        // Leave room for several beams and a trill above ledger notes.
+        // At this distance only accept a sustained, regular dashed line.
+        if (j < y - 8 * d && (count < 10 || regular < count * 0.8)) return
         let start = octaveStart(first, j, d)
         // Finger numbers or a slur may cross the prefix. Accept a
         // partially obscured 8 only alongside a long run of thin dashes.
         if (start === undefined && count >= 10 && regular >= count * 0.8) {
           let text = 0
           for (let k = 1; k < 4 * d; k++) text += black(first - k, j - 0.45 * d)
-          if (text >= d * 0.13) start = first - 3.7 * d
+          if (text >= d * 0.13) {
+            const sameLine = ranges.find(
+              (r) => Math.abs(r.stop - last) < d && Math.abs(r.start - first) < 6 * d,
+            )
+            start = sameLine?.start ?? first - 3.7 * d
+          }
         }
         if (start === undefined) return
+        // A bass 8vb may sit directly above the next system. Its suffix
+        // hangs below the dashed rule, whereas the letters of 8va sit above.
+        let upperInk = 0,
+          lowerInk = 0,
+          nearInk = 0,
+          farInk = 0
+        for (let dx = Math.ceil(0.45 * d); dx < 1.75 * d; dx++) {
+          for (let dy = Math.ceil(0.2 * d); dy <= 0.85 * d; dy++) {
+            upperInk += black(first - dx, j - dy)
+            const low = black(first - dx, j + dy)
+            lowerInk += low
+            if (dy < 0.45 * d) nearInk += low
+            else farInk += low
+          }
+        }
+        // Some engraved fonts raise both suffixes. The terminal hook
+        // points back toward the staff and disambiguates those prints.
+        let upHook = false
+        for (let u = last - 2; u <= last + 0.48 * d; u++) {
+          if (!black(u, j + 0.35 * d) && [0.1, 0.28, 0.5, 0.68].every((v) => black(u, j - v * d)))
+            upHook = true
+        }
+        // A single-note bracket may have just three dashes. Require a
+        // complete prefix, raised suffix and a closing hook for that case.
+        if (
+          count === 3 &&
+          (upperInk < d * d * 0.12 ||
+            ![-2, -1, 0, 1, 2].some(
+              (dx) =>
+                [0.14, 0.25, 0.39, 0.56, 0.7, 0.83].filter((v) => black(last + dx, j + v * d)).length >= 4,
+            ))
+        )
+          return
+        // A slur touching the baseline can be darker than the suffix.
+        // Require ink well below the rule, beyond the slur itself.
+        const subscript =
+          upHook ||
+          (Math.min(nearInk, farInk) > d * d * 0.09 && lowerInk > upperInk * (belowStaff ? 1.35 : 1.15))
+        if (belowStaff !== subscript || (belowStaff && octaveStart(first, j, d) === undefined)) return
         // Adjacent pixel rows often describe the same printed dashes.
-        const stop = last + 0.12 * d
+        // A downstroke explicitly ends the octave before the next head.
+        let stop = last + 0.12 * d
+        for (let u = last; u >= last - 0.18 * d; u--) {
+          if ([0.2, 0.38, 0.56].every((v) => black(u, j + (belowStaff ? -v : v) * d))) {
+            stop = u
+            break
+          }
+        }
         const duplicate = ranges.find((r) => Math.abs(r.start - start) < d)
         if (duplicate) duplicate.stop = Math.max(duplicate.stop, stop)
         else ranges.push({ start, stop })
@@ -955,9 +1339,11 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
         if (data[(j * w + i) * 4 + 1] > 242) continue
         const l = i
         while (i < end && data[(j * w + i + 1) * 4 + 1] <= 242) i++
-        if (i - l < 0.39 * d || i - l > 0.85 * d) continue
+        // Compact 8va lines use a 0.6-space period. Count both edge
+        // pixels so rounding a dash down by one pixel cannot break the run.
+        if (i - l + 1 < 0.36 * d || i - l > 0.85 * d) continue
         const gap = (l - prev) / d
-        const close = Math.abs(gap - 0.91) <= 0.32
+        const close = gap >= 0.51 && gap <= 1.23
         if (
           !count ||
           (!close &&
@@ -991,6 +1377,56 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
     return ranges
   }
   return { black, stems, treble, octave }
+}
+
+// Closely spaced beams can intersect a stem like a filled or hollow
+// head. Require two parallel thick bands separated by a visible gap.
+// A single staff rule or ledger line is too thin to qualify.
+function parallelBeams(x: number, y: number, d: number, black: (x: number, y: number) => number) {
+  if (d < 10) return false
+  // At the end of a short group only one side may extend. Follow
+  // the white channel, including steep double beams above triplets.
+  for (const offset of [0, -0.12, 0.12]) {
+    const cy = y + offset * d
+    if (black(x, cy) || !black(x, cy - 0.36 * d) || !black(x, cy + 0.36 * d)) continue
+    for (const dir of [-1, 1]) {
+      for (const slope of [0, 0.25, -0.25, 0.5, -0.5]) {
+        let clear = 0,
+          thick = 0
+        for (let i = 0; i <= 6; i++) {
+          const px = x + dir * i * 0.17 * d,
+            py = cy + slope * i * 0.17 * d
+          if (!black(px, py - 0.36 * d) || !black(px, py + 0.36 * d)) break
+          if (!black(px, py)) clear++
+          // Touching hollow seconds have a narrow, rounded rim. Both
+          // ribbons of a beam stay thick even away from the stem.
+          if ([-0.48, -0.25, 0.25, 0.48].every((v) => black(px, py + v * d))) thick++
+          // The middle stem can interrupt one or two samples.
+          if (
+            i === 6 &&
+            clear >= 5 &&
+            !black(px, py) &&
+            (thick >= 5 || (offset === 0 && slope === 0 && clear === 7))
+          )
+            return true
+        }
+      }
+    }
+  }
+  const broad = (v: number) => {
+    let ink = 0
+    for (let k = -6; k <= 6; k++) ink += black(x + k * 0.2 * d, y + v * d)
+    return ink >= 11
+  }
+  if (![0, -0.25, 0.25].some(broad)) return false
+  for (const centre of [0, -0.13, 0.13, -0.26, 0.26]) {
+    if (!broad(centre - 0.11) || !broad(centre + 0.11)) continue
+    for (const dir of [-1, 1]) {
+      if (broad(centre + dir * 0.38)) continue
+      if (broad(centre + dir * 0.64) && broad(centre + dir * 0.86)) return true
+    }
+  }
+  return false
 }
 
 function forteTerminal(x: number, y: number, d: number, black: (x: number, y: number) => number) {
@@ -1048,6 +1484,7 @@ function upperSystem(n: Note, above: Staff, below: Staff, black: (x: number, y: 
 function pitchReader(a: Staff, b: Staff, tools: ReturnType<typeof symbols>) {
   const high = [tools.treble(a, false), tools.treble(b, true)]
   const oct = [tools.octave(a), tools.octave(b, a.y + 4 * a.d)]
+  const bassOctaves = tools.octave(b, 0, true)
   const mid = (a.y + 4 * a.d + b.y) / 2
   const staves = [a, b].map((s, i) => ({ ...s, treble: high[i] }))
   // A faint or missing lower signature need not invalidate a clear upper one.
@@ -1058,7 +1495,11 @@ function pitchReader(a: Staff, b: Staff, tools: ReturnType<typeof symbols>) {
   const excludeSignatures = (left: number, end: number) => {
     if (end > left) changes = changes.map((list) => list.filter((c) => c.x < left || c.x >= end))
   }
-  const clefAt = (staff: number, x: number) => changes[staff].findLast((c) => c.x < x)?.high ?? high[staff]
+  const clefAt = (staff: number, x: number) => {
+    const list = changes[staff]
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].x < x) return list[i].high
+    return high[staff]
+  }
   const keyChange = (left: number, right: number, previous: number) =>
     keySignature(
       left,
@@ -1080,7 +1521,8 @@ function pitchReader(a: Staff, b: Staff, tools: ReturnType<typeof symbols>) {
     const k = Math.round((2 * (n.y - s.y)) / s.d)
     const clef = clefAt(staff, n.x)
     const step = (clef ? 10 : -2) - k
-    const octave = oct[staff].some((r) => n.x >= r.start && n.x < r.stop) ? 12 : 0
+    const covers = (r: { start: number; stop: number }) => n.x >= r.start && n.x < r.stop
+    const octave = staff && bassOctaves.some(covers) ? -12 : oct[staff].some(covers) ? 12 : 0
     const natural = midi(step, 0)
     return { staff, natural, octave, pitch: (key ? midi(step, key) : natural) + octave }
   }

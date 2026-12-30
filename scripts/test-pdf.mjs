@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { createCanvas } from '@napi-rs/canvas'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
@@ -6,7 +6,8 @@ import { pdfPaths } from '../src/pdfPaths.ts'
 import { readPage } from '../src/localScore.ts'
 import { linkPageTies } from '../src/ties.ts'
 const variations = process.argv[2] === '--variations'
-const compare = process.argv[2] === '--compare'
+const audit = process.argv[2] === '--audit'
+const compare = audit || process.argv[2] === '--compare'
 if (compare && !process.env.WECHAT_ROOT) throw Error('请指定 WECHAT_ROOT 小程序工程目录')
 const files = process.argv.slice(variations || compare ? 3 : 2)
 if (!files.length) throw Error('请提供本机 PDF 文件路径')
@@ -48,8 +49,16 @@ for (const file of files) {
     }
     console.log(JSON.stringify({ file: basename(file), results }))
     if (variations || compare) {
-      const { checkVariations, compareScans } = await import('./check-variations.mjs')
-      if (compare) await compareScans(file, pages)
+      const { checkVariations, compareScans, scanWeChat } = await import('./check-variations.mjs')
+      if (audit) {
+        const wx = await scanWeChat(file)
+        for (const [suffix, data] of [
+          ['android', pages],
+          ['wx', wx.pages],
+        ]) {
+          await writeFile(file + '.' + suffix + '.json', JSON.stringify(data))
+        }
+      } else if (compare) await compareScans(file, pages)
       else await checkVariations(file, pages)
     }
   } finally {

@@ -1,3 +1,4 @@
+import { shortTripleBeam } from './shortBeam.ts'
 import type { Bar, Note } from './model.ts'
 
 type Pixel = (x: number, y: number) => number
@@ -51,6 +52,16 @@ export function accidental(x: number, y: number, d: number, left: number, pixel:
       if (!sharp && (a.bottom > 1.06 || b.top > 1.06)) continue
       if (sharp && a.top > 1.9 && b.bottom > 1.9) continue
       const mid = (a.x + b.x) / 2
+      // A steep beam may fill the lower opening of a sharp. Require
+      // both tall uprights and the isolated upper cross stroke.
+      if (
+        sharp &&
+        width < 0.48 &&
+        shortTripleBeam(x, y, d, pixel) &&
+        !pixel(mid, y - 0.95 * d) &&
+        [0.36, 0.44, 0.52].every((v) => pixel(mid, y - v * d))
+      )
+        return 1
       if (pixel(mid, y - 0.19 * d) && pixel(mid, y + 0.19 * d)) continue
       const band = (side: number) => {
         let longest = 0,
@@ -74,18 +85,53 @@ export function accidental(x: number, y: number, d: number, left: number, pixel:
   }
 }
 
+// Adjacent seconds on opposite sides of one stem push both signs
+// left. Require both printed signs before shifting either search window.
+export function displacedSigns(notes: Note[], d: number, left: number, pixel: Pixel) {
+  const result = new Map<Note, number>()
+  for (const right of notes) {
+    if (right.grace || right.added) continue
+    const other = notes.find(
+      (n) =>
+        !n.grace &&
+        !n.added &&
+        Math.abs(right.x - n.x - d) < 0.16 * d &&
+        Math.abs(Math.abs(n.y - right.y) - 0.5 * d) < 0.12 * d,
+    )
+    if (!other) continue
+    const inner = accidental(other.x, right.y, d, left, pixel)
+    if (inner !== 1) continue
+    const outer = accidental(other.x - 0.58 * d, other.y, d, left, pixel)
+    if (outer !== 0) continue
+    result.set(right, inner)
+    result.set(other, outer)
+  }
+  return result
+}
+
 export function applyAccidentals(
   bar: Bar,
   d: number,
   pixel: Pixel,
   written: (n: Note) => { staff: number; natural: number; octave: number; pitch?: number },
 ) {
+  // In reduced-size cadenzas the lines keep their full spacing,
+  // but the accidentals shrink together with the heads and beams.
+  // Ordinary grace notes and a slower accompanying hand keep their scale.
+  const rapid = bar.notes.filter((n) => !n.grace && !n.changed && !n.added && n.d < 0.1)
+  const reduced =
+    rapid.length > 30 && rapid.filter((n) => (n.headW ?? d) < 0.92 * d).length >= rapid.length / 6
+  const displaced = displacedSigns(bar.notes, d, bar.x, pixel)
   const changes = new Map<number, number>()
   for (const n of [...bar.notes].sort((a, b) => a.x - b.x)) {
     if (n.added) continue
     const { staff, natural, octave, pitch } = written(n)
     const key = staff * 128 + natural
-    const sign = accidental(n.x, n.y, d, bar.x, pixel)
+    const small = reduced && !n.grace && n.d < 0.1
+    const sign =
+      displaced.get(n) ??
+      (small ? accidental(n.x, n.y, d * 0.7, bar.x, pixel) : undefined) ??
+      accidental(n.x, n.y, d, bar.x, pixel)
     if (sign !== undefined) {
       n.writtenAlter = sign
       changes.set(key, sign)

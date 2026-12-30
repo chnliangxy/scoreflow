@@ -150,3 +150,12 @@ test('行末调号区可以移除，带音符的小节不能丢失', () => {
   assert.deepEqual(mergeScan([main, tail], [main], 400), [main])
   assert.equal(mergeScan([main, { ...tail, notes: [note(380, 70)] }], [main], 400), undefined)
 })
+
+test('双细线两侧重新合并时逐个核对原谱位置，保留人工校音', () => {
+  const a = { ...bar(0, [note(65, 72)]), w: 100 }
+  const b = { ...bar(0, [note(160, 72)]), x: 140, w: 220 }
+  const full = bar(0, [...a.notes, ...b.notes])
+  assert.deepEqual(mergeScan([a, b], [full], 400), [full])
+  assert.equal(mergeScan([a, b], [bar(0, [note(65, 72), note(168, 72)])], 400), undefined)
+  assert.equal(mergeScan([a, { ...b, notes: [{ ...b.notes[0], changed: true }] }], [full], 400), undefined)
+})

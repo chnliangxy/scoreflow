@@ -138,7 +138,7 @@ export async function compareScans(file, pages) {
   console.log(JSON.stringify({ differentMeasures: differences.length, pageAndMeasure: differences }))
 }
 
-async function scanWeChat(file) {
+export async function scanWeChat(file) {
   const require = createRequire(resolve(process.env.WECHAT_ROOT, 'mini/app.js'))
   // Mock only the platform APIs. Conversion uses the compiled Mini Program
   // engine and its own renderer. No temporary page files need to be written.

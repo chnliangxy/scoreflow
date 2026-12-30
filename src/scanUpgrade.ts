@@ -30,7 +30,21 @@ export function mergeScan(before: Bar[], after: Bar[], width: number) {
       )
         return
       const parts = before.slice(start, j)
-      if (parts.length > 1 && (parts.length < 3 || count([b]) < count(parts) * 0.9)) return
+      if (parts.length > 1 && count([b]) < count(parts) * 0.9) return
+      // Accept two fragments only if every original head survives at
+      // its paper position. Edited fragments are protected below.
+      if (parts.length === 2) {
+        const remaining = b.notes.slice()
+        for (const part of parts)
+          for (const n of part.notes) {
+            const k = remaining.findIndex(
+              (o) => Math.abs(o.x - n.x) < width * 0.002 && Math.abs(o.y - n.y) < width * 0.002,
+            )
+            if (k < 0) return
+            remaining.splice(k, 1)
+          }
+        if (remaining.length || parts.some((part) => !part.notes.length)) return
+      }
       const tail = before[j]
       if (
         tail &&

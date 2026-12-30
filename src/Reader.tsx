@@ -160,7 +160,11 @@ export function Reader({ initial, close }: Input) {
     for (let i = attacks.length - 1; i >= 0; i--) {
       const here = attacks[i].entry,
         after = attacks[i + 1]?.entry
-      if (after && after !== here && (after.page !== here.page || after.number <= here.number))
+      if (
+        after &&
+        after !== here &&
+        (after.page !== here.page || (after.segment ?? after.number) <= (here.segment ?? here.number))
+      )
         next = after.page
       if (next !== undefined) result.set(attacks[i], next)
     }

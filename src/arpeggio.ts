@@ -3,7 +3,7 @@ type Pixel = (x: number, y: number) => number
 
 // Follow a narrow, isolated stroke through the chord. A wavy line
 // oscillates once per staff space. Ignore rows crossed by ledger lines.
-function wave(x: number, top: number, bottom: number, d: number, pixel: Pixel) {
+export function wave(x: number, top: number, bottom: number, d: number, pixel: Pixel) {
   const radius = Math.round(0.47 * d)
   let sin = 0,
     cos = 0,
