@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ledgers } from '../src/ledger.ts'
-import { restPlan, shortRests } from '../src/rests.ts'
+import { halfRests, restPlan, shortRests } from '../src/rests.ts'
 
 test('不同分辨率下按尾部和圆点识别八分至三十二分休止符，排除谱线和孤立圆点', () => {
   for (const d of [14, 20])
@@ -100,4 +100,23 @@ test('跨谱表判断要求靠近谱表的加线连续，拒绝远处符杠与�
   assert.equal(count([140, 160, 180]), 0)
   assert.equal(count([120, 160, 180]), 0)
   assert.equal(count([120, 140, 180]), 3)
+})
+
+test('二分休止符区分附点和悬挂的全休止符', () => {
+  for (const d of [14, 20, 24]) {
+    const rests = halfRests({ y: 0, d }, 0, 14 * d, (x, y) => {
+      const u = Math.round(x) / d,
+        v = Math.round(y) / d
+      return Number(
+        Math.abs(v - Math.round(v)) < 0.06 ||
+          (Math.abs(u - 3) < 0.62 && v >= 1 && v <= 1.45) ||
+          ([7, 11].some((c) => Math.abs(u - c) < 0.62) && v >= 1.6 && v <= 2) ||
+          Math.hypot(u - 11.98, v - 1.5) < 0.2,
+      )
+    })
+    assert.deepEqual(
+      rests.map((r) => r.duration),
+      [2, 3],
+    )
+  }
 })

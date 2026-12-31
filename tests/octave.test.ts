@@ -7,7 +7,7 @@ import type { Bar } from '../src/model.ts'
 const w = 1240,
   h = 640
 const columns = [265, 325, 415, 485, 570, 650, 740, 820, 900, 1000, 1120]
-function page(marked: boolean, interrupted = false) {
+function page(marked: boolean, interrupted = false, compact = false) {
   const c = createCanvas(w, h).getContext('2d')
   c.fillStyle = 'white'
   c.fillRect(0, 0, w, h)
@@ -34,6 +34,10 @@ function page(marked: boolean, interrupted = false) {
     }
     for (let i = 0; i < length; i++) c.fillRect(x + 55 + i * 18, y, 12, 1)
     c.fillRect(x + 55 + length * 18 - 7, y, 1, 15)
+  }
+  if (compact) {
+    mark(560, 60, 1)
+    mark(810, 60, 1, false)
   }
   if (marked) {
     mark(305, 338, 7)
@@ -71,4 +75,13 @@ test('八度虚线间距局部变宽后继续移调，终点外不移调', () =>
   const shifted = pitches(readPage(page(true, true), w, h).bars, 180)
   assert.equal(shifted[7] - base[7], 12)
   assert.equal(shifted[8], base[8])
+})
+
+test('短 8va 只移高一个和弦，孤立的折线不移调', () => {
+  const base = pitches(readPage(page(false), w, h).bars, 180)
+  const shifted = pitches(readPage(page(false, false, true), w, h).bars, 180)
+  assert.deepEqual(
+    shifted,
+    base.map((m, i) => (i === 4 ? m + 12 : m)),
+  )
 })

@@ -1,5 +1,5 @@
 import { shortTripleBeam } from './shortBeam.ts'
-import { shortRests, restPlan } from './rests.ts'
+import { halfRests, shortRests, restPlan } from './rests.ts'
 import type { Bar, Note } from './model.ts'
 
 type Stem = { x: number; tip: number; dir: number; length: number }
@@ -426,7 +426,14 @@ function touchingBeams(columns: Column[], beats: number, d: number) {
 // Printed triplet digits may only occur once in a long passage. Look for
 // three stems joined by a single beam, and require a complete metrical fit.
 // A regular group of eighths in 6/8 already fills its bar and stays binary.
-function tripletTimes(columns: Column[], beats: number, d: number, pixel: Pixel) {
+function tripletTimes(
+  columns: Column[],
+  beats: number,
+  d: number,
+  pixel: Pixel,
+  left: number,
+  staves?: { y: number; d: number }[],
+) {
   if (!Number.isInteger(beats) || beats < 1 || columns.length < 3) return
   function joined(a: Stem, b: Stem, minGap = 1) {
     if (a.dir !== b.dir || b.x - a.x < minGap * d || b.x - a.x > 6 * d) return false
@@ -438,7 +445,7 @@ function tripletTimes(columns: Column[], beats: number, d: number, pixel: Pixel)
   }
   const grid = new Map<Column, number>()
   const scaled = new Set<Mark>()
-  const sixteenths = new Set<number>()
+  const sixteenths = new Set<Mark>()
   for (const hand of [0, 1]) {
     const voice = columns.filter((c) => c.lengths[hand])
     if (voice.length < 3 || voice[0] !== columns[0]) continue
@@ -457,10 +464,13 @@ function tripletTimes(columns: Column[], beats: number, d: number, pixel: Pixel)
       }
       if (confirmed >= beats * 1.3) {
         if (voice.some((c, i) => grid.has(c) && grid.get(c) !== i / 6)) return
-        sixteenths.add(hand)
         voice.forEach((c, i) => {
           grid.set(c, i / 6)
-          for (const m of c.notes) if (m.hand === hand) scaled.add(m)
+          for (const m of c.notes)
+            if (m.hand === hand) {
+              scaled.add(m)
+              sixteenths.add(m)
+            }
         })
         continue
       }
@@ -470,6 +480,46 @@ function tripletTimes(columns: Column[], beats: number, d: number, pixel: Pixel)
     let t = 0
     for (let i = 0; i < voice.length;) {
       const c = voice[i]
+      // A single sextuplet can share a measure with ordinary sixteenths.
+      // Require six joined double-beamed stems, detached at both ends.
+      // The full voice must still close exactly on the barline below.
+      // In compound meter a normal dotted beat also joins six sixteenths.
+      // Only infer isolated sextuplets on an unambiguous quarter-note grid.
+      if (
+        (beats === 2 || beats === 4) &&
+        Number.isInteger(t) &&
+        c.lengths[hand] === 0.25 &&
+        i + 6 <= voice.length
+      ) {
+        const stemAt = (col?: Column) => col?.notes.find((m) => m.hand === hand && m.stem)?.stem
+        const six = voice.slice(i, i + 6)
+        const stems = six.map(stemAt)
+        const before = stemAt(voice[i - 1]),
+          after = stemAt(voice[i + 6])
+        if (
+          six.every(
+            (col, j) =>
+              col.lengths[hand] === 0.25 &&
+              stems[j] &&
+              col.notes.some((m) => m.hand === hand && m.beams === 2 && !m.dots.length) &&
+              (!j || joined(stems[j - 1]!, stems[j]!, 0.8)),
+          ) &&
+          !(before && joined(before, stems[0]!, 0.8)) &&
+          !(after && joined(stems[5]!, after, 0.8))
+        ) {
+          six.forEach((col, j) => {
+            times.set(col, t + j / 6)
+            for (const m of col.notes)
+              if (m.hand === hand && m.beams === 2) {
+                groups.push(m)
+                sixteenths.add(m)
+              }
+          })
+          i += 6
+          t++
+          continue
+        }
+      }
       const run = voice.slice(i, i + 3)
       const notes = run.map((v) => v.notes.find((n) => n.hand === hand && n.beams === 1 && n.stem))
       const [a, b, end] = notes.map((n) => n?.stem)
@@ -494,7 +544,23 @@ function tripletTimes(columns: Column[], beats: number, d: number, pixel: Pixel)
         i++
       }
     }
-    if (!groups.length || t !== beats) continue
+    if (!groups.length) continue
+    // A half rest followed by two sextuplets leaves three beats of
+    // unscaled notes. Check the printed rest before moving the whole run.
+    if (
+      t === 2 &&
+      beats === 4 &&
+      voice.length === 12 &&
+      staves?.[hand] &&
+      voice.every((c) => c.lengths[hand] === 0.25)
+    ) {
+      const rests = halfRests(staves[hand], left, voice[0].x - d, pixel)
+      if (rests.length === 1 && rests[0].duration === 2) {
+        for (const [col, at] of times) times.set(col, at + 2)
+        t += 2
+      }
+    }
+    if (t !== beats) continue
     for (const [c, at] of times) {
       if (grid.has(c) && grid.get(c) !== at) return
       grid.set(c, at)
@@ -511,7 +577,7 @@ function tripletTimes(columns: Column[], beats: number, d: number, pixel: Pixel)
   }
   const times = columns.map((c) => grid.get(c)!)
   if (times.some((t, i) => i > 0 && t < times[i - 1])) return
-  for (const m of scaled) m.duration = sixteenths.has(m.hand!) ? 1 / 6 : 1 / 3
+  for (const m of scaled) m.duration = sixteenths.has(m) ? 1 / 6 : 1 / 3
   // A dotted rhythm in the other hand can be engraved almost in line
   // with the third triplet. Keep that hand's own complete rhythm.
   for (const hand of [0, 1]) {
@@ -721,6 +787,8 @@ function timeRests(bar: Bar, columns: Column[], hand: number, staff: { y: number
   )
   if (!events.length) return false
   const rests = shortRests(staff, bar.x, bar.x + bar.w, pixel)
+  if (events.reduce((sum, e) => sum + e.duration, 0) <= bar.beats - 2)
+    rests.push(...halfRests(staff, bar.x, bar.x + bar.w, pixel))
   if (!rests.length) return false
   const plan = restPlan(events, rests, bar.beats, staff.d, (i, j) => {
     const stem = (k: number) => columns[k].notes.find((m) => m.hand === hand && m.beams && m.stem)?.stem
@@ -955,7 +1023,7 @@ export function timeBar(bar: Bar, d: number, mid: number, pixel: Pixel, staves?:
     return
   }
   touchingBeams(columns, bar.beats, d)
-  const tuplets = tripletTimes(columns, bar.beats, d, pixel)
+  const tuplets = tripletTimes(columns, bar.beats, d, pixel, bar.x, staves)
   const times = tuplets ?? onsetTimes(columns, bar.beats, d, bar.x + bar.w)
   if (!tuplets) {
     const complete = [0, 1].map((hand) => columns.reduce((sum, c) => sum + c.lengths[hand], 0) === bar.beats)

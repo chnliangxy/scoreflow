@@ -61,6 +61,48 @@ export function shortRests(staff: Staff, left: number, right: number, pixel: Pix
   return found.sort((a, b) => a.x - b.x)
 }
 
+// Half rests sit on the middle rule. Whole rests hang from the rule above.
+// Check both edges of the rectangle away from the staff lines, then look
+// for a detached augmentation dot in the same space.
+export function halfRests(staff: Staff, left: number, right: number, pixel: Pixel) {
+  const { d, y } = staff
+  const found: Rest[] = []
+  if (d < 7) return found
+  const ink = (x: number, v: number) => pixel(x, y + v * d)
+  for (let x = Math.ceil(left + 0.3 * d); x < right - d; x++) {
+    if (!ink(x, 1.75) || ink(x - 1, 1.75)) continue
+    const start = x
+    while (x < right && ink(x, 1.75)) x++
+    const width = x - start
+    if (width < d || width > 1.55 * d) continue
+    const center = start + (width - 1) / 2
+    if (
+      ![-0.4, 0, 0.4].every((k) => {
+        const u = center + k * width
+        return ink(u, 1.68) && ink(u, 1.84) && !ink(u, 1.35) && !ink(u, 2.25)
+      })
+    )
+      continue
+    let dotted = false
+    for (let u = x + Math.round(0.2 * d); u < x + 0.8 * d && u < right; u++) {
+      if (
+        ink(u, 1.5) &&
+        ink(u, 1.42) &&
+        ink(u, 1.58) &&
+        !ink(u, 1.17) &&
+        !ink(u, 1.83) &&
+        !ink(u - 0.32 * d, 1.5) &&
+        !ink(u + 0.32 * d, 1.5)
+      ) {
+        dotted = true
+        break
+      }
+    }
+    found.push({ x: center, duration: dotted ? 3 : 2 })
+  }
+  return found
+}
+
 // An exact hand-specific sum is required. A partial run, a rest belonging
 // to another voice, or a missing glyph must not shift the remaining music.
 type Event = { x: number; duration: number; index: number }

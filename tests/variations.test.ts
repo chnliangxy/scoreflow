@@ -159,3 +159,28 @@ test('双细线两侧重新合并时逐个核对原谱位置，保留人工校�
   assert.equal(mergeScan([a, b], [bar(0, [note(65, 72), note(168, 72)])], 400), undefined)
   assert.equal(mergeScan([a, { ...b, notes: [{ ...b.notes[0], changed: true }] }], [full], 400), undefined)
 })
+
+test('混合六连音和普通十六分音符时只缩放独立的六音组', () => {
+  const notes: Note[] = []
+  const ctx = createCanvas(720, 360).getContext('2d')
+  for (const [x, count] of [
+    [60, 6],
+    [440, 4],
+  ]) {
+    for (let j = 0; j < count; j++) {
+      const u = x + j * 48
+      ctx.fillRect(u - 10, 43, 21, 15)
+      ctx.fillRect(u - 10, 50, 2, 78)
+      notes.push(note(u, 50))
+    }
+    for (const y of [102, 118]) ctx.fillRect(x - 10, y, 48 * (count - 1) + 2, 10)
+  }
+  const pixels = ctx.getImageData(0, 0, 720, 360).data
+  const b = { ...bar(0, notes), w: 640 }
+  timeBar(b, 20, 182, (x, y) => Number(!!pixels[4 * (Math.round(y) * 720 + Math.round(x)) + 3]))
+  assert.equal(b.notes.length, 10)
+  b.notes.forEach((n, i) => {
+    assert.equal(n.t, i < 6 ? i / 6 : 1 + (i - 6) / 4)
+    assert.equal(n.d, i < 6 ? 1 / 6 : 1 / 4)
+  })
+})

@@ -2,6 +2,12 @@
 
 [返回项目首页](README.md) · [下载最新 Android 版](https://github.com/chnliangxy/scoreflow/releases/latest)
 
+## [0.2.48](https://github.com/chnliangxy/scoreflow/releases/tag/v0.2.48) 休止符、六连音与音高识别
+
+- 改进多小节休止符和附点二分休止符识别，修正后续小节编号和提前起奏的问题。
+- 改进六连音与普通十六分音符混排时的节奏识别，让左右手在同一拍对齐。
+- 识别只覆盖单个和弦的短八度线和行内小低音谱号，减少音高错误。
+
 ## [0.2.39](https://github.com/chnliangxy/scoreflow/releases/tag/v0.2.39) 读谱方向与 PDF 导出确认
 
 - 在读谱设置中可选择自动旋转、固定横屏或固定竖屏。应用会记住选择，返回曲谱库后恢复自动旋转。

@@ -9,7 +9,7 @@ import { accidental, applyAccidentals, displacedSigns } from './accidentals.ts'
 import { wholeHeads, stackedWholes } from './wholeHeads.ts'
 import { graceRuns } from './graceRun.ts'
 import { timeBar, fitPickup } from './rhythm.ts'
-import { readMeter, tempoMark } from './meter.ts'
+import { multiRestCount, readMeter, tempoMark } from './meter.ts'
 import type { Bar, Note } from './model.ts'
 export type Shape = { x: number; y: number; w: number; h: number }
 type Staff = { x: number; end: number; y: number; d: number }
@@ -1147,7 +1147,15 @@ export function readPage(
         joinPhrases(prev, bar, a, b, black)
       )
         continue
-      bars.push(bar)
+      // Divide the printed span so hit testing and playback share the same boundaries.
+      const count =
+        bar.notes.length || bar.repeat || bar.firstEnding ? 1 : multiRestCount(black, a, b, x, width)
+      if (count === 1) bars.push(bar)
+      else {
+        const w = width / count
+        for (let j = 0; j < count; j++)
+          bars.push({ ...bar, x: x + j * w, w, notes: [], signature: j ? undefined : bar.signature })
+      }
     }
   }
   if (firstPage && bars.length > 1) fitPickup(bars, staffs[0].y, staffs[1].y, staffs[0].d, black)
@@ -1265,10 +1273,27 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
         regular = 0,
         thin = 0
       const finish = () => {
-        if (count < 3 || regular < (count - 1) * 0.7 || thin < count * 0.55) return
+        // A compact one-chord 8va can end immediately after its first dash.
+        // Require the downward hook and a clear gap before the raised suffix.
+        const compact =
+          count === 1 &&
+          !belowStaff &&
+          thin === 1 &&
+          first > x + 3 * d &&
+          last - first >= 0.45 * d &&
+          [-1, 0, 1].some(
+            (dx) =>
+              [0.15, 0.32, 0.49, 0.66].every((v) => black(last + dx, j + v * d)) &&
+              !black(last + dx, j - 0.3 * d) &&
+              !black(last + dx, j + 1.02 * d) &&
+              [-0.18, 0.18].every((u) => [0.26, 0.54].every((v) => !black(last + dx + u * d, j + v * d))),
+          ) &&
+          [0.15, 0.3, 0.45].every((v) => !black(first - v * d, j)) &&
+          [-0.18, 0.18].every((v) => [0, 0.15, 0.3].every((u) => !black(first + u * d, j + v * d)))
+        if ((!compact && count < 3) || regular < (count - 1) * 0.7 || thin < count * 0.55) return
         // Leave room for several beams and a trill above ledger notes.
         // At this distance only accept a sustained, regular dashed line.
-        if (j < y - 8 * d && (count < 10 || regular < count * 0.8)) return
+        if (!compact && j < y - 8 * d && (count < 10 || regular < count * 0.8)) return
         let start = octaveStart(first, j, d)
         // Finger numbers or a slur may cross the prefix. Accept a
         // partially obscured 8 only alongside a long run of thin dashes.
@@ -1298,6 +1323,14 @@ function symbols(data: Uint8ClampedArray, ink: Uint8Array, w: number) {
             else farInk += low
           }
         }
+        if (
+          compact &&
+          (upperInk < 0.08 * d * d ||
+            lowerInk > 0.035 * d * d ||
+            first - start < 2.35 * d ||
+            first - start > 3.75 * d)
+        )
+          return
         // Some engraved fonts raise both suffixes. The terminal hook
         // points back toward the staff and disambiguates those prints.
         let upHook = false

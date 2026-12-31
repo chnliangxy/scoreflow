@@ -58,7 +58,27 @@ export function mergeScan(before: Bar[], after: Bar[], width: number) {
     if (j !== before.length) return
   }
   const expanded = after.length > before.length
-  if (expanded && after[after.length - 1].row <= before[before.length - 1].row) return
+  if (expanded && after[after.length - 1].row <= before[before.length - 1].row) {
+    // On an unchanged system only an empty measure may expand, and its
+    // replacement rests must cover precisely the same printed interval.
+    let j = 0
+    for (const old of before) {
+      const first = after[j]
+      if (!first || old.row !== first.row || Math.abs(old.x - first.x) > width * 0.005) return
+      if (!sameMeasure(old, first, width)) {
+        if (old.notes.length) return
+        while (true) {
+          const part = after[j]
+          if (!part || part.row !== old.row || part.notes.length || part.beats !== old.beats) return
+          if (sameMeasure(old, part, width)) break
+          if (!after[j + 1] || Math.abs(part.x + part.w - after[j + 1].x) > width * 0.002) return
+          j++
+        }
+      }
+      j++
+    }
+    if (j !== after.length) return
+  }
   const merged = after.slice()
   const used = new Set<number>()
   for (const [i, old] of before.entries()) {

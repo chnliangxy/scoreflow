@@ -77,6 +77,32 @@ function symbol(
   if (score < 0.3) return best
 }
 
+// A multi-measure rest has a thick horizontal line on the middle rule.
+// Require matching single digits on both staves before adding silent bars.
+export function multiRestCount(pixel: Pixel, upper: Staff, lower: Staff, left: number, width: number) {
+  const mid = left + width / 2
+  const read = ({ y, d }: Staff) => {
+    if (d < 5 || width < 6 * d) return
+    for (let i = -8; i <= 8; i++) {
+      const x = mid + (width * i) / 32
+      for (const side of [-1, 1]) {
+        if (!pixel(x, y + (2 + side * 0.22) * d) || pixel(x, y + (2 + side * 0.65) * d)) return
+      }
+    }
+    return symbol(
+      pixel,
+      Math.round(mid - d),
+      Math.round(mid + d),
+      Math.round(y - 2.6 * d),
+      Math.round(y - 0.2 * d),
+      d,
+      '0123456789',
+    )
+  }
+  const count = read(upper)
+  return count && Number(count) >= 2 && count === read(lower) ? Number(count) : 1
+}
+
 export function readMeter(
   ink: Uint8Array,
   w: number,

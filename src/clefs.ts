@@ -23,6 +23,18 @@ const bass = [
   [20, 5],
   [22, 2, 3],
 ]
+// A lower bowl with the dots flanking the middle rule.
+const lowBass = [
+  [7, 5, 6],
+  [9, 2, 8, 9, 13, 14],
+  [10, 1, 2, 8, 9, 10, 13, 14],
+  [12, 1, 2, 3, 4, 5, 9, 10, 11],
+  [13, 1, 2, 3, 4, 9, 10, 11],
+  [14, 2, 3, 8, 9, 10, 13, 14],
+  [17, 8, 9],
+  [19, 6, 7],
+  [22, 2, 3],
+]
 // Larger change clefs have a lower treble hook and wider bass bowl.
 // Keep a separate mask so the whitespace between strokes stays selective.
 const tallTreble = [
@@ -58,6 +70,7 @@ export function clefChanges(
   for (const [high, mask] of [
     [true, treble],
     [false, bass],
+    [false, lowBass],
     [true, tallTreble],
     [false, wideBass],
   ] as const) {
@@ -86,12 +99,14 @@ export function clefChanges(
             const hit = (row: number) =>
               pixel(x + (dx + (wide ? 15.5 : 14)) * unit, s.y + (row + shift) * unit)
             return (
-              [wide ? 5 : 9, wide ? 11 : 13].every((row) => [-0.6, 0, 0.6].some((dy) => hit(row + dy))) &&
+              (mask === lowBass ? [10, 14] : [wide ? 5 : 9, wide ? 11 : 13]).every((row) =>
+                [-0.6, 0, 0.6].some((dy) => hit(row + dy)),
+              ) &&
               !hit(wide ? 2 : 5) &&
               !hit(wide ? 14 : 18)
             )
           })
-          if (!dots) continue
+          if (!dots || (mask === lowBass && errors > samples.length * 0.13)) continue
           // A barline through the left edge of a compact bass clef fills
           // several samples that would be white on an isolated clef.
           if (
